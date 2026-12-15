@@ -19,6 +19,7 @@ namespace Lumina
         private BrightnessOsdWindow? _osdWindow;
         private TrayScrollHook? _scrollHook;
         private HotkeyService? _hotkeyService;
+        private LogitechBrightnessKeys? _logitechBrightnessKeys;
         private System.Windows.Threading.DispatcherTimer? _clickTimer;
         private System.Drawing.Point _lastClickPos;
         private bool _isExplicitExit = false;
@@ -270,6 +271,20 @@ namespace Lumina
                 {
                     Dispatcher.Invoke(() => _hotkeyService?.RegisterAll());
                 };
+
+                _logitechBrightnessKeys = new LogitechBrightnessKeys(Dispatcher);
+                _logitechBrightnessKeys.BrightnessKeyPressed += increase =>
+                {
+                    if (!_cleanupStarted) _viewModel.StepMasterBrightness(increase);
+                };
+                _logitechBrightnessKeys.Initialize(handle, _viewModel.EnableLogitechBrightnessKeys);
+                _viewModel.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName == nameof(MainViewModel.EnableLogitechBrightnessKeys))
+                    {
+                        _logitechBrightnessKeys?.SetEnabled(_viewModel.EnableLogitechBrightnessKeys);
+                    }
+                };
             }
             catch (Exception ex)
             {
@@ -334,6 +349,8 @@ namespace Lumina
                 }
                 _hotkeyService?.Dispose();
                 _hotkeyService = null;
+                _logitechBrightnessKeys?.Dispose();
+                _logitechBrightnessKeys = null;
                 _scrollHook?.Dispose();
                 _clickTimer?.Stop();
                 _osdWindow?.Close();
@@ -379,6 +396,8 @@ namespace Lumina
                             string stateStr = setting.Data switch { 0 => "Off (0)", 1 => "On (1)", 2 => "Dimmed (2)", _ => setting.Data.ToString() };
                             App.Log($"[Power] Console display state -> {stateStr}");
                             _viewModel.OnConsoleDisplayStateChanged(setting.Data);
+                            // Keyboards often reconnect when the display wakes and drop HID++ diverts.
+                            if (setting.Data == 1) _logitechBrightnessKeys?.RequestRearm();
                         }
                     }
                     catch { }
@@ -386,6 +405,10 @@ namespace Lumina
                 else
                 {
                     App.Log($"[MainWindow] WM_POWERBROADCAST received (powerEvent=0x{powerEvent:X})");
+                    if (powerEvent is 0x7 or 0x12) // PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC
+                    {
+                        _logitechBrightnessKeys?.RequestRearm();
+                    }
                 }
                 _viewModel.ReapplyAwakeState();
             }
@@ -434,6 +457,15 @@ namespace Lumina
                     handled = true;
                     return IntPtr.Zero;
                 }
+            }
+            else if (msg == LogitechBrightnessKeys.WM_INPUT)
+            {
+                // Leave handled=false so DefWindowProc cleans up the raw input buffer.
+                _logitechBrightnessKeys?.HandleRawInput(lParam);
+            }
+            else if (msg == LogitechBrightnessKeys.WM_INPUT_DEVICE_CHANGE)
+            {
+                _logitechBrightnessKeys?.HandleDeviceChange(wParam);
             }
             else if (msg == NativeMethods.WM_HOTKEY)
             {

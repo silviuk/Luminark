@@ -1553,6 +1553,20 @@ namespace Lumina.ViewModels
             }
         }
 
+        public bool EnableLogitechBrightnessKeys
+        {
+            get => _settings.EnableLogitechBrightnessKeys;
+            set
+            {
+                if (_settings.EnableLogitechBrightnessKeys != value)
+                {
+                    _settings.EnableLogitechBrightnessKeys = value;
+                    OnPropertyChanged();
+                    SaveSettings();
+                }
+            }
+        }
+
         public bool SyncLaptopBrightnessKeys
         {
             get => _settings.SyncLaptopBrightnessKeys;
