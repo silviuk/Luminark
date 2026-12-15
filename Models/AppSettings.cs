@@ -38,6 +38,7 @@ namespace Lumina.Models
         public string BrightnessDownShortcut { get; set; } = "Ctrl+Alt+Down";
         public int BrightnessStep { get; set; } = 5; // 1, 2, 5, 10
         public bool SyncLaptopBrightnessKeys { get; set; } = true;
+        public bool EnableLogitechBrightnessKeys { get; set; } = false;
         public bool EnableBrightnessOsd { get; set; } = true;
 
         // Key: Monitor ID, Value: Dictionary of Input Code -> Custom Name

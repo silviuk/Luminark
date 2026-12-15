@@ -4,6 +4,11 @@ All notable changes to Luminark are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Optional "Logitech Brightness Keys" setting (off by default) that lets the brightness keys on Logitech Bluetooth keyboards such as MX Keys adjust master brightness. These keys send nothing to Windows unless host software diverts them over HID++, so Luminark diverts them while the setting is on and hands them back when it is turned off or Luminark exits.
+
 ## [1.1.23] - 2026-10-25
 
 ### Fixed

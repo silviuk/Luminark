@@ -1021,6 +1021,21 @@
 
                                 <Separator Margin="0,12,0,12" />
 
+                                <!-- Logitech Keyboard Brightness Keys (HID++ divert, e.g. MX Keys over Bluetooth) -->
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Logitech Brightness Keys" FontWeight="Medium" FontSize="14" />
+                                        <TextBlock Text="Let the brightness keys on Logitech Bluetooth keyboards like MX Keys adjust master brightness. Luminark takes over these keys while it runs; leave this off if Logi Options+ handles them" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <ui:ToggleSwitch Grid.Column="1" IsChecked="{Binding EnableLogitechBrightnessKeys, Mode=TwoWay}" VerticalAlignment="Center" />
+                                </Grid>
+
+                                <Separator Margin="0,12,0,12" />
+
                                 <!-- Show Brightness OSD -->
                                 <Grid>
                                     <Grid.ColumnDefinitions>
