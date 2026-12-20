@@ -17,6 +17,7 @@ namespace Lumina.ViewModels
         private readonly NightLightService _nightLightService;
         private readonly SettingsService _settingsService;
         private readonly ScheduleService _scheduleService;
+        private readonly LogitechKeys _keyboard;
 
         private AppSettings _settings;
         private int _disposed;
@@ -82,24 +83,36 @@ namespace Lumina.ViewModels
                 App.Log($"[MainViewModel] Could not hook SystemEvents or check lock state: {ex.Message}");
             }
 
-            App.Log("MainViewModel: RefreshMonitors started");
-            RefreshMonitors();
-            App.Log("MainViewModel: RefreshMonitors completed");
-
-            UpdateThemeProperties();
-
-            App.Log("MainViewModel: RefreshNightLightInfo started");
-            RefreshNightLightInfo();
-            App.Log("MainViewModel: RefreshNightLightInfo completed");
-
-            UpdateExecutionState();
-
-            if (_settings.PreventSleep)
+            // Scan HID devices while the UI thread enumerates displays. Key steps
+            // are dispatched on that thread after the monitor list is populated.
+            _keyboard = new LogitechKeys(System.Windows.Threading.Dispatcher.CurrentDispatcher, StepMasterBrightness);
+            _keyboard.Enable(LogitechKeysEnabled);
+            try
             {
-                System.Threading.Tasks.Task.Delay(2500).ContinueWith(_ =>
+                App.Log("MainViewModel: RefreshMonitors started");
+                RefreshMonitors();
+                App.Log("MainViewModel: RefreshMonitors completed");
+
+                UpdateThemeProperties();
+
+                App.Log("MainViewModel: RefreshNightLightInfo started");
+                RefreshNightLightInfo();
+                App.Log("MainViewModel: RefreshNightLightInfo completed");
+
+                UpdateExecutionState();
+
+                if (_settings.PreventSleep)
                 {
-                    System.Windows.Application.Current?.Dispatcher.Invoke(() => ReapplyAwakeState());
-                });
+                    System.Threading.Tasks.Task.Delay(2500).ContinueWith(_ =>
+                    {
+                        System.Windows.Application.Current?.Dispatcher.Invoke(() => ReapplyAwakeState());
+                    });
+                }
+            }
+            catch
+            {
+                _keyboard.Dispose();
+                throw;
             }
         }
 
@@ -396,10 +409,6 @@ namespace Lumina.ViewModels
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 RefreshNightLightInfo();
-                OnPropertyChanged(nameof(NightLightStatusText));
-                OnPropertyChanged(nameof(SunsetText));
-                OnPropertyChanged(nameof(SunriseText));
-                OnPropertyChanged(nameof(AutomationModeText));
             });
         }
 
@@ -410,6 +419,7 @@ namespace Lumina.ViewModels
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 UpdateThemeProperties();
+                OnPropertyChanged(nameof(NextToggleStatusText));
                 if (_settings.AutoBrightnessEnabled)
                 {
                     uint target = isDay ? _settings.DayBrightness : _settings.NightBrightness;
@@ -439,25 +449,28 @@ namespace Lumina.ViewModels
             get => _masterBrightness;
             set
             {
-                if (_masterBrightness != value)
-                {
-                    _masterBrightness = Math.Clamp(value, 0, 100);
-                    OnPropertyChanged();
-                    OnPropertyChanged(nameof(MasterBrightnessText));
+                if (_masterBrightness == value) return;
+                _pendingKeyTarget = null;
+                ApplyMasterBrightness(value);
+            }
+        }
 
-                    if (!_isUpdatingIndividualBrightness)
-                    {
-                        _isUpdatingMasterBrightness = true;
-                        foreach (var mon in Monitors)
-                        {
-                            if (!mon.IsActive) continue;
-                            mon.CurrentBrightness = _masterBrightness;
-                            _monitorService.SetBrightness(mon, _masterBrightness);
-                        }
-                        _isUpdatingMasterBrightness = false;
-                    }
+        private void ApplyMasterBrightness(uint value)
+        {
+            _masterBrightness = Math.Clamp(value, 0, 100);
+            OnPropertyChanged(nameof(MasterBrightness));
+            OnPropertyChanged(nameof(MasterBrightnessText));
+            if (_isUpdatingIndividualBrightness) return;
+
+            _isUpdatingMasterBrightness = true;
+            try
+            {
+                foreach (var mon in Monitors)
+                {
+                    if (mon.IsActive) _monitorService.SetBrightness(mon, _masterBrightness);
                 }
             }
+            finally { _isUpdatingMasterBrightness = false; }
         }
 
         public string MasterBrightnessText => $"{MasterBrightness}%";
@@ -471,7 +484,7 @@ namespace Lumina.ViewModels
                 if (totalCount == 0) return "No compatible displays detected";
                 if (activeCount == totalCount)
                 {
-                    return totalCount == 1 ? "1 Display connected" : $"{totalCount} Displays connected";
+                    return totalCount == 1 ? "1 display connected" : $"{totalCount} displays connected";
                 }
                 return $"{activeCount} Active Display{(activeCount == 1 ? "" : "s")} ({totalCount} total)";
             }
@@ -551,6 +564,52 @@ namespace Lumina.ViewModels
             ApplyDetectedMonitors(detected, forceRecreate);
         }
 
+        private bool _refreshingForKeys;
+        private uint? _pendingKeyTarget;
+
+        internal async Task PrepareBrightnessKeysAsync()
+        {
+            if (!LogitechKeysEnabled || _refreshingForKeys || Volatile.Read(ref _disposed) != 0) return;
+            if (_settings.KnownExternalMonitorIds.Count == 0 ||
+                Monitors.Any(m => m.Type == MonitorType.DdcCi && m.IsActive)) return;
+            if (_isWorkstationLocked || _consoleDisplayState == 0)
+            {
+                _displayChangedWhileLocked = true;
+                return;
+            }
+
+            _refreshingForKeys = true;
+            try
+            {
+                foreach (int delay in new[] { 1500, 3000 })
+                {
+                    await Task.Delay(delay);
+                    if (Volatile.Read(ref _disposed) != 0 || !LogitechKeysEnabled ||
+                        _isWorkstationLocked || _consoleDisplayState == 0) return;
+                    if (Monitors.Any(m => m.Type == MonitorType.DdcCi && m.IsActive)) break;
+                    App.Log("[Brightness] Retrying missing external display");
+                    await RefreshMonitorsAsync(forceRecreate: true);
+                }
+                if (Volatile.Read(ref _disposed) != 0 || !LogitechKeysEnabled) return;
+                if (_pendingKeyTarget is uint target)
+                {
+                    // The initial display list may have omitted a screen. Reapply
+                    // the latest key target even when the displayed value matches.
+                    ApplyMasterBrightness(target);
+                }
+                App.Log($"[Brightness] Keyboard display refresh complete: {Monitors.Count(m => m.IsActive)} active");
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[Brightness] Keyboard display refresh failed: {ex.Message}");
+            }
+            finally
+            {
+                _pendingKeyTarget = null;
+                _refreshingForKeys = false;
+            }
+        }
+
         public async System.Threading.Tasks.Task RefreshMonitorsAsync(bool forceRecreate = false)
         {
             var detected = await System.Threading.Tasks.Task.Run(() => _monitorService.EnumerateMonitors());
@@ -591,6 +650,8 @@ namespace Lumina.ViewModels
                     existing.HMonitor = fresh.HMonitor;
                     existing.PnpDeviceId = fresh.PnpDeviceId;
                     existing.PhysicalHandle = fresh.PhysicalHandle;
+                    existing.MinBrightness = fresh.MinBrightness;
+                    existing.MaxBrightness = fresh.MaxBrightness;
                     existing.SupportsAudioVolume = fresh.SupportsAudioVolume;
                     existing.SupportsAudioMute = fresh.SupportsAudioMute;
                     existing.SupportsInputSelect = fresh.SupportsInputSelect;
@@ -643,6 +704,8 @@ namespace Lumina.ViewModels
                 mon.HMonitor = fresh.HMonitor;
                 mon.PnpDeviceId = fresh.PnpDeviceId;
                 mon.PhysicalHandle = fresh.PhysicalHandle;
+                mon.MinBrightness = fresh.MinBrightness;
+                mon.MaxBrightness = fresh.MaxBrightness;
                 mon.SupportsAudioVolume = fresh.SupportsAudioVolume;
                 mon.SupportsAudioMute = fresh.SupportsAudioMute;
                 mon.SupportsInputSelect = fresh.SupportsInputSelect;
@@ -755,6 +818,7 @@ namespace Lumina.ViewModels
                 else if (e.PropertyName == nameof(MonitorInfo.CurrentBrightness) &&
                          !_isUpdatingMasterBrightness && !_isUpdatingIndividualBrightness)
                 {
+                    _pendingKeyTarget = null;
                     _isUpdatingIndividualBrightness = true;
                     _monitorService.SetBrightness(mon, mon.CurrentBrightness);
                     var active = Monitors.Where(m => m.IsActive).ToList();
@@ -1239,13 +1303,15 @@ namespace Lumina.ViewModels
             }
         }
 
+        public bool HasSolarTimes => _nightLightInfo.Sunset.HasValue && _nightLightInfo.Sunrise.HasValue;
+
         public string SunsetText => _nightLightInfo.Sunset.HasValue
             ? $"{_nightLightInfo.Sunset.Value.Hours:D2}:{_nightLightInfo.Sunset.Value.Minutes:D2}"
-            : "19:46";
+            : "—";
 
         public string SunriseText => _nightLightInfo.Sunrise.HasValue
             ? $"{_nightLightInfo.Sunrise.Value.Hours:D2}:{_nightLightInfo.Sunrise.Value.Minutes:D2}"
-            : "06:46";
+            : "—";
 
         public void RefreshNightLightInfo()
         {
@@ -1254,6 +1320,8 @@ namespace Lumina.ViewModels
             OnPropertyChanged(nameof(NightLightStatusText));
             OnPropertyChanged(nameof(SunsetText));
             OnPropertyChanged(nameof(SunriseText));
+            OnPropertyChanged(nameof(HasSolarTimes));
+            OnPropertyChanged(nameof(NextToggleStatusText));
         }
 
         public void ImportSunsetSunriseTimes()
@@ -1288,7 +1356,7 @@ namespace Lumina.ViewModels
             }
         }
 
-        public string LinkMonitorsButtonText => IsMonitorsLinked ? "Monitors Linked" : "Monitors Independent";
+        public string LinkMonitorsButtonText => IsMonitorsLinked ? "Linked" : "Independent";
         public string LinkMonitorsIcon => IsMonitorsLinked ? "\uE71B" : "\uE785"; // Link / Unlink icon
 
         public void ToggleMonitorsLinked()
@@ -1298,9 +1366,10 @@ namespace Lumina.ViewModels
 
         public record LockDelayOption(string DisplayName, int Seconds);
 
-        public IReadOnlyList<LockDelayOption> LockDelayOptions { get; } = new List<LockDelayOption>
+        public static IReadOnlyList<LockDelayOption> LockDelayOptions { get; } = new List<LockDelayOption>
         {
             new("Instant (No delay)", 0),
+            new("1 second", 1),
             new("3 seconds", 3),
             new("5 seconds", 5),
             new("10 seconds", 10)
@@ -1325,7 +1394,7 @@ namespace Lumina.ViewModels
 
         public record InputDelayOption(string DisplayName, int Seconds);
 
-        public IReadOnlyList<InputDelayOption> InputDelayOptions { get; } = new List<InputDelayOption>
+        public static IReadOnlyList<InputDelayOption> InputDelayOptions { get; } = new List<InputDelayOption>
         {
             new("Instant (No delay)", 0),
             new("1 second", 1),
@@ -1349,7 +1418,7 @@ namespace Lumina.ViewModels
 
         public record SleepDurationOption(string DisplayName, int Minutes);
 
-        public IReadOnlyList<SleepDurationOption> SleepDurationOptions { get; } = new List<SleepDurationOption>
+        public static IReadOnlyList<SleepDurationOption> SleepDurationOptions { get; } = new List<SleepDurationOption>
         {
             new("30 min", 30),
             new("1h", 60),
@@ -1379,7 +1448,7 @@ namespace Lumina.ViewModels
 
         public record TrayDoubleClickOption(string DisplayName, int Value);
 
-        public IReadOnlyList<TrayDoubleClickOption> TrayDoubleClickOptions { get; } = new List<TrayDoubleClickOption>
+        public static IReadOnlyList<TrayDoubleClickOption> TrayDoubleClickOptions { get; } = new List<TrayDoubleClickOption>
         {
             new("Toggle Dark / Light Mode", 0),
             new("Open Main Window", 1)
@@ -1553,6 +1622,20 @@ namespace Lumina.ViewModels
             }
         }
 
+        public bool LogitechKeysEnabled
+        {
+            get => _settings.LogitechKeysEnabled;
+            set
+            {
+                if (value == _settings.LogitechKeysEnabled) return;
+                _settings.LogitechKeysEnabled = value;
+                _keyboard.Enable(value);
+                if (value) _ = PrepareBrightnessKeysAsync();
+                OnPropertyChanged();
+                SaveSettings();
+            }
+        }
+
         public bool SyncLaptopBrightnessKeys
         {
             get => _settings.SyncLaptopBrightnessKeys;
@@ -1597,7 +1680,8 @@ namespace Lumina.ViewModels
             long target = increase ? (long)_masterBrightness + step : (long)_masterBrightness - step;
             uint newBrightness = (uint)Math.Clamp(target, 0, 100);
             MasterBrightness = newBrightness;
-            App.LogDebug($"[MainViewModel] Hotkey adjusted MasterBrightness: {newBrightness}% (step={(increase ? "+" : "-")}{step})");
+            if (_refreshingForKeys) _pendingKeyTarget = newBrightness;
+            App.Log($"[Brightness] Key target {newBrightness}%, external displays {Monitors.Count(m => m.IsActive && m.Type == MonitorType.DdcCi)}");
             BrightnessStepped?.Invoke(newBrightness);
         }
 
@@ -1647,6 +1731,9 @@ namespace Lumina.ViewModels
             _settings.BrightnessUpShortcut = "Ctrl+Alt+Up";
             _settings.BrightnessDownShortcut = "Ctrl+Alt+Down";
             _settings.BrightnessStep = 5;
+            _settings.LogitechKeysEnabled = false;
+            _keyboard.Enable(false);
+            OnPropertyChanged(nameof(LogitechKeysEnabled));
             _settings.SyncLaptopBrightnessKeys = true;
             _settings.EnableBrightnessOsd = true;
             OnPropertyChanged(nameof(EnableGlobalShortcuts));
@@ -2056,7 +2143,7 @@ namespace Lumina.ViewModels
                 {
                     return "Active Daily Schedule";
                 }
-                return "Manual Control";
+                return _settings.AutoBrightnessEnabled ? "Scheduled brightness" : "Manual control";
             }
         }
 
@@ -2078,6 +2165,17 @@ namespace Lumina.ViewModels
                 if (_settings.SyncWithNightLight)
                 {
                     var info = _nightLightService.GetNightLightInfo();
+                    if (_settings.NightLightSyncMode == 0)
+                    {
+                        if (info.ScheduleEnabled && info.CustomHours &&
+                            info.ScheduleStart is TimeSpan start && info.ScheduleEnd is TimeSpan end)
+                        {
+                            return NightLightService.IsTimeBetween(now, start, end)
+                                ? $"Night Light schedule ends at {end:hh\\:mm}"
+                                : $"Night Light schedule starts at {start:hh\\:mm}";
+                        }
+                        if (!info.ScheduleEnabled) return NightLightStatusText;
+                    }
                     if (info.Sunset.HasValue && info.Sunrise.HasValue)
                     {
                         var dayStart = info.Sunrise.Value;
@@ -2102,7 +2200,14 @@ namespace Lumina.ViewModels
                         : $"Next: Light Mode at {_settings.DayTime.Hours:D2}:{_settings.DayTime.Minutes:D2}";
                 }
 
-                return "Manual control (No schedule active)";
+                if (_settings.AutoBrightnessEnabled)
+                {
+                    bool day = ScheduleService.IsDaytime(now, _settings.DayTime, _settings.NightTime);
+                    var time = day ? _settings.NightTime : _settings.DayTime;
+                    uint level = day ? _settings.NightBrightness : _settings.DayBrightness;
+                    return $"Brightness changes to {level}% at {time:hh\\:mm}";
+                }
+                return "No scheduled changes";
             }
         }
 
@@ -2301,11 +2406,21 @@ namespace Lumina.ViewModels
         protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+            if (propertyName is nameof(SyncWithNightLight) or nameof(NightLightSyncMode) or
+                nameof(AutoThemeEnabled) or nameof(AutoBrightnessEnabled))
+            {
+                OnPropertyChanged(nameof(AutomationModeText));
+                OnPropertyChanged(nameof(AutomationModeIcon));
+                OnPropertyChanged(nameof(NextToggleStatusText));
+            }
+            else if (propertyName is nameof(DayTimeDisplay) or nameof(NightTimeDisplay))
+                OnPropertyChanged(nameof(NextToggleStatusText));
         }
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _keyboard?.Dispose();
             try
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;

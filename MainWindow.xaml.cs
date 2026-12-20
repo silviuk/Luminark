@@ -34,7 +34,9 @@ namespace Lumina
         public List<int> HoursList { get; } = Enumerable.Range(0, 24).ToList();
         public List<int> MinutesList { get; } = Enumerable.Range(0, 60).ToList();
 
-        public MainWindow(MainViewModel viewModel)
+        public MainWindow(MainViewModel viewModel) : this(viewModel, true) { }
+
+        internal MainWindow(MainViewModel viewModel, bool initializeTray)
         {
             App.Log("[MainWindow] Constructor started");
             _viewModel = viewModel;
@@ -76,7 +78,16 @@ namespace Lumina
                 }
             };
 
+            if (!initializeTray) return;
             InitTrayIcon();
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Escape && _viewModel.HasActiveInputSwitch)
+                {
+                    _viewModel.CancelAllInputSwitches();
+                    e.Handled = true;
+                }
+            };
 
             Loaded += (s, e) =>
             {
@@ -358,9 +369,15 @@ namespace Lumina
             }
         }
 
+        private static readonly int TaskbarCreated = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == App.WM_SHOWLUMINARK)
+            if (msg == TaskbarCreated && TaskbarCreated != 0)
+            {
+                Dispatcher.BeginInvoke(() => _flyoutWindow?.RefreshTrayAnchor());
+            }
+            else if (msg == App.WM_SHOWLUMINARK)
             {
                 App.Log("[MainWindow] Received WM_SHOWLUMINARK broadcast! Bringing window to foreground.");
                 ShowAndActivate();
@@ -392,6 +409,7 @@ namespace Lumina
             else if (msg == 0x007E) // WM_DISPLAYCHANGE
             {
                 App.Log("[MainWindow] WM_DISPLAYCHANGE received");
+                Dispatcher.BeginInvoke(() => _flyoutWindow?.RefreshTrayAnchor());
                 _viewModel.ScheduleDisplaySettingsRefresh(isDisplayEvent: true);
             }
             else if (msg == NativeMethods.WM_DEVICECHANGE)
@@ -485,6 +503,16 @@ namespace Lumina
                 base.OnClosing(e);
                 System.Windows.Application.Current.Shutdown();
             }
+        }
+
+        private void OnMonitorMute(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { Tag: Models.MonitorInfo monitor }) monitor.ToggleMute();
+        }
+
+        private void OnCancelSwitch(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { Tag: Models.MonitorInfo monitor }) monitor.CancelInputSwitch();
         }
 
         private void OnThemeSwitchClicked(object sender, RoutedEventArgs e)

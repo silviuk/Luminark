@@ -75,9 +75,9 @@ $sub.listings.'en-us'.baseListing.images[-1].fileName = 'wrong.png'
 Must-Throw { Assert-LuminarkListingScreenshots -Submission $sub -Screenshots $shots } 'wrong submitted screenshot rejected'
 Write-Host 'PASS: version-specific notes, desktop screenshot replacement, logos and other device assets preserved'
 
-$assetDirectory = Join-Path (Split-Path $PSScriptRoot) 'StoreAssets/1.1.23'
-$validatedShots = @(Get-LuminarkStoreScreenshots -Directory $assetDirectory -Version '1.1.23')
-if ($validatedShots.Count -ne 8) { throw 'Expected all three tabs and the tray window in both themes.' }
+$assetDirectory = Join-Path (Split-Path $PSScriptRoot) 'StoreAssets/1.2.0'
+$validatedShots = @(Get-LuminarkStoreScreenshots -Directory $assetDirectory -Version '1.2.0')
+if ($validatedShots.Count -ne 8) { throw 'Expected the dashboard, automation, displays and Quick Controls in both themes.' }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('luminark-screenshots-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $fixture | Out-Null
 try {
@@ -87,12 +87,12 @@ try {
     $manifest.screenshots = @($manifest.screenshots[0])
     $manifest.screenshots[0].fileName = '../outside.png'
     $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $fixture 'screenshots.json')
-    Must-Throw { Get-LuminarkStoreScreenshots -Directory $fixture -Version '1.1.23' } 'screenshot path traversal rejected'
+    Must-Throw { Get-LuminarkStoreScreenshots -Directory $fixture -Version '1.2.0' } 'screenshot path traversal rejected'
     $manifest.screenshots[0].fileName = 'test.png'
     $manifest.screenshots[0].sha256 = '0' * 64
     Copy-Item -LiteralPath $validatedShots[0].path -Destination (Join-Path $fixture 'test.png')
     $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $fixture 'screenshots.json')
-    Must-Throw { Get-LuminarkStoreScreenshots -Directory $fixture -Version '1.1.23' } 'screenshot checksum mismatch rejected'
+    Must-Throw { Get-LuminarkStoreScreenshots -Directory $fixture -Version '1.2.0' } 'screenshot checksum mismatch rejected'
 } finally {
     Remove-Item -LiteralPath (Join-Path $fixture 'screenshots.json'), (Join-Path $fixture 'test.png') -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $fixture -ErrorAction SilentlyContinue

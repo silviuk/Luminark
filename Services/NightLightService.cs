@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Microsoft.Win32;
 
 namespace Lumina.Services
@@ -7,6 +8,9 @@ namespace Lumina.Services
     {
         public bool IsSupported { get; set; }
         public bool IsActive { get; set; }
+        internal bool HasLiveState { get; set; }
+        internal bool ScheduleEnabled { get; set; }
+        internal bool CustomHours { get; set; }
         public TimeSpan? Sunset { get; set; }
         public TimeSpan? Sunrise { get; set; }
         public TimeSpan? ScheduleStart { get; set; }
@@ -76,122 +80,89 @@ namespace Lumina.Services
 
         public NightLightScheduleInfo GetNightLightInfo()
         {
-            var info = new NightLightScheduleInfo
-            {
-                IsSupported = IsSupported(),
-                IsActive = false
-            };
-
-            if (!info.IsSupported) return info;
-
-            try
-            {
-                using var key = Registry.CurrentUser.OpenSubKey(SettingsKeyPath);
-                if (key?.GetValue("Data") is byte[] data)
-                {
-                    // Pattern for Schedule Start: CA-14-0E-HH-MM
-                    int idxStart = FindPattern(data, new byte[] { 0xCA, 0x14, 0x0E });
-                    if (idxStart >= 0 && idxStart + 4 < data.Length)
-                    {
-                        info.ScheduleStart = new TimeSpan(data[idxStart + 3], data[idxStart + 4], 0);
-                    }
-
-                    // Pattern for Schedule End: CA-1E-0E-HH-MM
-                    int idxEnd = FindPattern(data, new byte[] { 0xCA, 0x1E, 0x0E });
-                    if (idxEnd >= 0 && idxEnd + 4 < data.Length)
-                    {
-                        info.ScheduleEnd = new TimeSpan(data[idxEnd + 3], data[idxEnd + 4], 0);
-                    }
-
-                    // Pattern for Sunset: CA-32-0E-HH-[2E]-MM
-                    int idxSunset = FindPattern(data, new byte[] { 0xCA, 0x32, 0x0E });
-                    if (idxSunset >= 0 && idxSunset + 4 < data.Length)
-                    {
-                        int hour = data[idxSunset + 3];
-                        int minute = (idxSunset + 5 < data.Length && data[idxSunset + 4] == 0x2E)
-                            ? data[idxSunset + 5]
-                            : data[idxSunset + 4];
-                        info.Sunset = new TimeSpan(hour, minute, 0);
-                    }
-
-                    // Pattern for Sunrise: CA-3C-0E-HH-[2E]-MM
-                    int idxSunrise = FindPattern(data, new byte[] { 0xCA, 0x3C, 0x0E });
-                    if (idxSunrise >= 0 && idxSunrise + 4 < data.Length)
-                    {
-                        int hour = data[idxSunrise + 3];
-                        int minute = (idxSunrise + 5 < data.Length && data[idxSunrise + 4] == 0x2E)
-                            ? data[idxSunrise + 5]
-                            : data[idxSunrise + 4];
-                        info.Sunrise = new TimeSpan(hour, minute, 0);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Error reading Night Light settings: {ex.Message}");
-            }
-
-            // Determine if Night Light is currently active:
-            // 1. Direct state byte from bluelightreductionstate
-            bool stateByteActive = false;
-            try
-            {
-                using var stateKey = Registry.CurrentUser.OpenSubKey(StateKeyPath);
-                if (stateKey?.GetValue("Data") is byte[] stateData && stateData.Length > 18)
-                {
-                    int idx = FindPattern(stateData, new byte[] { 0x2A, 0x2B, 0x0E });
-                    byte stateByte = (idx >= 0 && idx + 3 < stateData.Length) ? stateData[idx + 3] : stateData[18];
-                    stateByteActive = stateByte == 0x13 || stateByte == 0x14 || stateByte == 0x15;
-                }
-            }
-            catch { }
-
-            if (stateByteActive)
-            {
-                info.IsActive = true;
-                return info;
-            }
-
-            // 2. Schedule-based activation (Windows 11 schedule does not flip the manual state byte)
-            var now = DateTime.Now.TimeOfDay;
-            if (info.ScheduleStart.HasValue && info.ScheduleEnd.HasValue && info.ScheduleStart.Value != info.ScheduleEnd.Value)
-            {
-                if (IsTimeBetween(now, info.ScheduleStart.Value, info.ScheduleEnd.Value))
-                {
-                    info.IsActive = true;
-                    return info;
-                }
-            }
-            else if (info.Sunset.HasValue && info.Sunrise.HasValue)
-            {
-                if (IsTimeBetween(now, info.Sunset.Value, info.Sunrise.Value))
-                {
-                    info.IsActive = true;
-                    return info;
-                }
-            }
-
-            info.IsActive = false;
-            return info;
+            return Decode(ReadData(StateKeyPath), ReadData(SettingsKeyPath), DateTime.Now.TimeOfDay);
         }
 
-
-        private static int FindPattern(byte[] source, byte[] pattern)
+        private static byte[]? ReadData(string path)
         {
-            for (int i = 0; i <= source.Length - pattern.Length; i++)
+            try
             {
-                bool match = true;
-                for (int j = 0; j < pattern.Length; j++)
-                {
-                    if (source[i + j] != pattern[j])
-                    {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) return i;
+                using var key = Registry.CurrentUser.OpenSubKey(path);
+                return key?.GetValue("Data") as byte[];
             }
-            return -1;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return null;
+            }
+        }
+
+        // CloudStore wraps a second CB header in a length-prefixed field.
+        private static ReadOnlySpan<byte> Payload(ReadOnlySpan<byte> bytes)
+        {
+            int marker = bytes.IndexOf((ReadOnlySpan<byte>)[0x2a, 0x2b, 0x0e]);
+            if (marker < 0 || bytes.Length - marker < 8) return default;
+            int length = bytes[marker + 3];
+            var inner = bytes[(marker + 4)..];
+            if (length < 1 || length > inner.Length - 3 || !inner.StartsWith((ReadOnlySpan<byte>)[0x43, 0x42, 1, 0]))
+                return default;
+            // The last zero in the inner header is included in the declared length.
+            return inner.Slice(4, length - 1);
+        }
+
+        private static TimeSpan? Clock(ReadOnlySpan<byte> data, byte field)
+        {
+            int offset = data.IndexOf((ReadOnlySpan<byte>)[0xca, field]);
+            if (offset < 0) return null;
+            var time = data[(offset + 2)..];
+            int hour = 0, minute = 0;
+            if (time is [0x0e, var h, ..])
+            {
+                hour = h;
+                time = time[2..];
+            }
+            if (time is [0x2e, var m, ..])
+            {
+                minute = m;
+                time = time[2..];
+            }
+            return time is [0, ..] && hour < 24 && minute < 60
+                ? new TimeSpan(hour, minute, 0) : null;
+        }
+
+        internal static NightLightScheduleInfo Decode(byte[]? state, byte[]? settings, TimeSpan now)
+        {
+            var data = Payload(settings);
+            var info = new NightLightScheduleInfo
+            {
+                IsSupported = state != null,
+                ScheduleEnabled = data is [2, 1, ..],
+                CustomHours = data is [2, 1, 0xc2, 10, 0, ..],
+                ScheduleStart = Clock(data, 20),
+                ScheduleEnd = Clock(data, 30),
+                Sunset = Clock(data, 50),
+                Sunrise = Clock(data, 60)
+            };
+
+            // A valid off record overrides the clock, including a manual override at night.
+            var live = Payload(state);
+            bool on = live is [0x10, 0, ..];
+            if (on) live = live[2..];
+            if (live is [0xd0, 10, 2, ..]) live = live[3..];
+            if (live is [0xc6, 20, _, ..])
+            {
+                info.HasLiveState = true;
+                info.IsActive = on;
+            }
+            else if (info.ScheduleEnabled)
+            {
+                var start = info.CustomHours ? info.ScheduleStart : info.Sunset;
+                var end = info.CustomHours ? info.ScheduleEnd : info.Sunrise;
+                if (start.HasValue && end.HasValue)
+                    info.IsActive = IsTimeBetween(now, start.Value, end.Value);
+                else
+                    info.ScheduleEnabled = false;
+            }
+            return info;
         }
 
         public void Dispose()

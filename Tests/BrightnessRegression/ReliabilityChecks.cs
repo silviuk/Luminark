@@ -92,6 +92,27 @@ internal static class ReliabilityChecks
         Directory.CreateDirectory(directory);
         try
         {
+            string freshPath = Path.Combine(directory, "fresh.json");
+            var registrations = new List<bool>();
+            var fresh = new SettingsService(freshPath, setStartup: registrations.Add);
+            var defaults = fresh.Load();
+            Must(defaults.SyncWithNightLight && defaults.NightLightSyncMode == 0 &&
+                 defaults.StartWithWindows && defaults.StartMinimized && defaults.MinimizeToTray &&
+                 defaults.TrayDoubleClickAction == 1 && defaults.LockScreenDelaySeconds == 3,
+                 "Unexpected first-run defaults");
+            Must(registrations.SequenceEqual(new[] { true }), "First run did not register logon");
+            defaults.StartWithWindows = defaults.StartMinimized = defaults.MinimizeToTray = false;
+            defaults.SyncWithNightLight = false;
+            defaults.TrayDoubleClickAction = 0;
+            defaults.LockScreenDelaySeconds = 1;
+            Must(fresh.Save(defaults), "Could not save overrides");
+            var saved = new SettingsService(freshPath, setStartup: registrations.Add).Load();
+            Must(!saved.StartWithWindows && !saved.StartMinimized && !saved.MinimizeToTray &&
+                 !saved.SyncWithNightLight && saved.TrayDoubleClickAction == 0 && saved.LockScreenDelaySeconds == 1,
+                 "Saved choices were overwritten");
+            Must(registrations.SequenceEqual(new[] { true, false }), "Logon opt-out was overridden");
+            Console.WriteLine("PASS: new profile defaults, first logon registration, saved opt-outs and one-second delay");
+
             string path = Path.Combine(directory, "settings.json");
             File.WriteAllText(path, "{\"DayBrightness\":999,\"BrightnessStep\":-7,\"CustomMonitorNames\":null,\"CustomInputNames\":{\"test\":null},\"VisibleInputCodes\":{\"test\":null},\"KnownExternalMonitorIds\":null}");
             var store = new SettingsService(path);

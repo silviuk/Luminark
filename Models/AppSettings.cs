@@ -13,21 +13,21 @@ namespace Lumina.Models
         public uint DayBrightness { get; set; } = 80;
         public uint NightBrightness { get; set; } = 30;
 
-        public bool StartWithWindows { get; set; } = false;
-        public bool StartMinimized { get; set; } = false;
+        public bool StartWithWindows { get; set; } = true;
+        public bool StartMinimized { get; set; } = true;
         public bool MinimizeToTray { get; set; } = true;
         public bool LinkBrightnessToTheme { get; set; } = true;
 
-        public bool SyncWithNightLight { get; set; } = false;
+        public bool SyncWithNightLight { get; set; } = true;
         public int NightLightSyncMode { get; set; } = 0; // 0 = Follow State, 1 = Follow Sunset/Sunrise
 
         public bool IsMonitorsLinked { get; set; } = true;
-        public int LockScreenDelaySeconds { get; set; } = 3; // 0 = Instant, 3s, 5s, 10s
+        public int LockScreenDelaySeconds { get; set; } = 3; // 0 = Instant, 1s, 3s, 5s, 10s
         public int MonitorInputSwitchDelaySeconds { get; set; } = 3; // 0 = Instant, 1s, 3s, 5s
         public Dictionary<string, string> CustomMonitorNames { get; set; } = new();
         public bool PreventSleep { get; set; } = false;
         public int PreventSleepDurationMinutes { get; set; } = 0; // 0 = Forever, 30, 60, 120, 240, 480
-        public int TrayDoubleClickAction { get; set; } = 0; // 0 = Toggle Dark/Light Mode, 1 = Open Main Window
+        public int TrayDoubleClickAction { get; set; } = 1; // 0 = Toggle Dark/Light Mode, 1 = Open Main Window
         public bool EnableTrayScrollBrightness { get; set; } = true;
         public bool EnableGlobalShortcuts { get; set; } = true;
         public string DarkModeShortcut { get; set; } = "Ctrl+Alt+D";
@@ -37,6 +37,7 @@ namespace Lumina.Models
         public string BrightnessUpShortcut { get; set; } = "Ctrl+Alt+Up";
         public string BrightnessDownShortcut { get; set; } = "Ctrl+Alt+Down";
         public int BrightnessStep { get; set; } = 5; // 1, 2, 5, 10
+        public bool LogitechKeysEnabled { get; set; }
         public bool SyncLaptopBrightnessKeys { get; set; } = true;
         public bool EnableBrightnessOsd { get; set; } = true;
 
@@ -57,7 +58,7 @@ namespace Lumina.Models
             NightBrightness = Math.Min(NightBrightness, 100);
             BrightnessStep = new[] { 1, 2, 5, 10 }.Contains(BrightnessStep) ? BrightnessStep : 5;
             NightLightSyncMode = NightLightSyncMode == 1 ? 1 : 0;
-            TrayDoubleClickAction = TrayDoubleClickAction == 1 ? 1 : 0;
+            TrayDoubleClickAction = TrayDoubleClickAction == 0 ? 0 : 1;
             LockScreenDelaySeconds = Math.Clamp(LockScreenDelaySeconds, 0, 60);
             MonitorInputSwitchDelaySeconds = Math.Clamp(MonitorInputSwitchDelaySeconds, 0, 60);
             PreventSleepDurationMinutes = Math.Clamp(PreventSleepDurationMinutes, 0, 10080);

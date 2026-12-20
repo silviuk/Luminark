@@ -187,6 +187,7 @@ namespace Lumina
                 Log("Starting ScheduleService");
                 _scheduleService.Start();
 
+                _ = _viewModel.PrepareBrightnessKeysAsync();
                 Log("Application_Startup completed successfully.");
             }
             catch (Exception ex)

@@ -103,29 +103,11 @@ namespace Lumina.Services
                 {
                     var info = _nightLightService.GetNightLightInfo();
                     if (settings.NightLightSyncMode == 1)
-                    {
-                        // Follow Windows Sunset and Sunrise times
-                        var dayStart = info.Sunrise ?? settings.DayTime;
-                        var nightStart = info.Sunset ?? settings.NightTime;
-                        isDay = IsDaytime(now, dayStart, nightStart);
-                    }
+                        isDay = IsDaytime(now, info.Sunrise ?? settings.DayTime, info.Sunset ?? settings.NightTime);
+                    else if (info.HasLiveState || info.ScheduleEnabled)
+                        isDay = !info.IsActive;
                     else
-                    {
-                        // Follow Windows Night Light live state (default)
-                        bool isNightLightActive = info.IsActive;
-                        if (isNightLightActive)
-                        {
-                            // Night Light is active -> Dark Mode
-                            isDay = false;
-                        }
-                        else
-                        {
-                            // If Night Light is not currently active, fall back to whether it is actually daytime
-                            var dayStart = info.Sunrise ?? settings.DayTime;
-                            var nightStart = info.Sunset ?? settings.NightTime;
-                            isDay = IsDaytime(now, dayStart, nightStart);
-                        }
-                    }
+                        isDay = IsDaytime(now, settings.DayTime, settings.NightTime);
                 }
                 else
                 {

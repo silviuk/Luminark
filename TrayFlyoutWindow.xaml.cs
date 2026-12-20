@@ -61,8 +61,13 @@ namespace Lumina
                 }
             };
 
+            DpiChanged += (_, _) => QueueReposition();
+            SizeChanged += (_, _) => QueueReposition();
+
             PreviewMouseWheel += (s, e) =>
             {
+                // Let the viewer handle wheel input whenever some controls are off-screen.
+                if (FlyoutScroll.IsVisible && FlyoutScroll.ScrollableHeight > 0) return;
                 int step = e.Delta > 0 ? 5 : -5;
                 long newBright = (long)_viewModel.MasterBrightness + step;
                 _viewModel.MasterBrightness = (uint)Math.Clamp(newBright, 0, 100);
@@ -71,6 +76,19 @@ namespace Lumina
         }
 
         private System.Drawing.Point? _lastAnchorPoint;
+        private bool _repositionPending;
+        private NativeMethods.Rect? _openingIconRect;
+
+        private void QueueReposition()
+        {
+            if (_repositionPending || !IsVisible) return;
+            _repositionPending = true;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                _repositionPending = false;
+                if (IsVisible) UpdatePosition(_lastAnchorPoint);
+            });
+        }
 
         public void SetAnchorPoint(System.Drawing.Point pt)
         {
@@ -79,26 +97,17 @@ namespace Lumina
 
         public void ShowNearTray(System.Drawing.Point? anchorPoint = null)
         {
-            if (anchorPoint.HasValue && anchorPoint.Value != System.Drawing.Point.Empty)
-            {
-                _lastAnchorPoint = anchorPoint;
-            }
-
+            _lastAnchorPoint = anchorPoint;
+            _openingIconRect = ReadIconRect(anchorPoint);
+            new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+            FlyoutScroll.ScrollToTop();
             UpdatePosition(_lastAnchorPoint);
             UpdateDwmTheme();
             Show();
             Activate();
             Focus();
 
-            // Perform secondary pass once visual tree and font styles are realized on target monitor
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
-            {
-                if (IsVisible)
-                {
-                    UpdatePosition(_lastAnchorPoint);
-                }
-            });
-
+            QueueReposition();
             _ = _viewModel.RefreshCurrentInputsAsync();
         }
 
@@ -129,62 +138,34 @@ namespace Lumina
             }
         }
 
-        private static bool IsValidRectOnAnyScreen(NativeMethods.Rect rect)
+        private NativeMethods.Rect? ReadIconRect(System.Drawing.Point? click)
         {
-            if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return false;
-            int width = rect.Right - rect.Left;
-            int height = rect.Bottom - rect.Top;
-            if (width > 300 || height > 300 || width < 4 || height < 4) return false;
+            if (!_scrollHook.TryGetTrayIconRect(out var r)) return null;
+            var bounds = System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            if (!TrayPlacement.Matches(bounds, click)) return null;
+            var center = new System.Drawing.Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+            return System.Windows.Forms.Screen.FromPoint(center).Bounds.Contains(center) ? r : null;
+        }
 
-            int centerX = (rect.Left + rect.Right) / 2;
-            int centerY = (rect.Top + rect.Bottom) / 2;
-            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
-            {
-                if (screen.Bounds.Contains(centerX, centerY))
-                {
-                    return true;
-                }
-            }
-            return false;
+        internal void RefreshTrayAnchor()
+        {
+            _openingIconRect = ReadIconRect(null);
+            if (_openingIconRect == null && _lastAnchorPoint is { } old &&
+                !System.Windows.Forms.Screen.FromPoint(old).Bounds.Contains(old))
+                _lastAnchorPoint = null;
+            QueueReposition();
         }
 
         private void UpdatePosition(System.Drawing.Point? fallbackPoint = null)
         {
             try
             {
-                // 1. Determine anchor target: prefer actual tray icon bounding rect from Shell
-                NativeMethods.Rect iconRect = default;
-                bool hasValidIconRect = _scrollHook.TryGetTrayIconRect(out iconRect) && IsValidRectOnAnyScreen(iconRect);
-
-                System.Drawing.Point targetPoint;
-                if (hasValidIconRect)
-                {
-                    targetPoint = new System.Drawing.Point(
-                        (iconRect.Left + iconRect.Right) / 2,
-                        (iconRect.Top + iconRect.Bottom) / 2);
-                }
-                else if (fallbackPoint.HasValue && fallbackPoint.Value != System.Drawing.Point.Empty)
-                {
-                    targetPoint = fallbackPoint.Value;
-                }
-                else if (_scrollHook.LastHoverPosition.HasValue)
-                {
-                    targetPoint = _scrollHook.LastHoverPosition.Value;
-                }
-                else
-                {
-                    NativeMethods.GetCursorPos(out var curPos);
-                    targetPoint = new System.Drawing.Point(curPos.x, curPos.y);
-                }
-
-                // 2. Identify target Screen containing the icon/anchor
-                var targetScreen = System.Windows.Forms.Screen.FromPoint(targetPoint)
-                                   ?? System.Windows.Forms.Screen.PrimaryScreen
-                                   ?? (System.Windows.Forms.Screen.AllScreens.Length > 0 ? System.Windows.Forms.Screen.AllScreens[0] : null);
-
-                if (targetScreen == null) return;
-
-                var screenBounds = targetScreen.Bounds;
+                var point = fallbackPoint ?? System.Windows.Forms.Cursor.Position;
+                var anchor = _openingIconRect is { } rect
+                    ? System.Drawing.Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom)
+                    : new System.Drawing.Rectangle(point.X, point.Y, 1, 1);
+                var targetPoint = new System.Drawing.Point(anchor.Left + anchor.Width / 2, anchor.Top + anchor.Height / 2);
+                var targetScreen = System.Windows.Forms.Screen.FromPoint(targetPoint);
                 var workArea = targetScreen.WorkingArea;
 
                 // 3. Obtain monitor DPI scale
@@ -217,106 +198,22 @@ namespace Lumina
                 if (dpiScaleY <= 0) dpiScaleY = 1.0;
 
                 // 4. Measure layout size in DIPs and enforce MaxHeight
-                double maxAllowedDipHeight = Math.Max(240, (workArea.Height / dpiScaleY) - 20);
+                double maxAllowedDipHeight = Math.Max(1, (workArea.Height / dpiScaleY) - 20);
                 MaxHeight = maxAllowedDipHeight;
 
-                Measure(new System.Windows.Size(Width, maxAllowedDipHeight));
-                double windowWidth = ActualWidth > 0 ? ActualWidth : Width;
-                double windowHeight = DesiredSize.Height > 0 ? DesiredSize.Height : (ActualHeight > 0 ? ActualHeight : 460);
+                double windowWidth = Width;
+                double windowHeight = IsVisible && ActualHeight > 0 ? ActualHeight : 460;
                 windowHeight = Math.Min(windowHeight, maxAllowedDipHeight);
 
                 double physWidth = windowWidth * dpiScaleX;
                 double physHeight = windowHeight * dpiScaleY;
 
-                // 5. Determine Taskbar edge on this monitor
-                bool taskbarAtBottom = workArea.Bottom < screenBounds.Bottom;
-                bool taskbarAtTop = workArea.Top > screenBounds.Top;
-                bool taskbarAtRight = workArea.Right < screenBounds.Right;
-                bool taskbarAtLeft = workArea.Left > screenBounds.Left;
-
-                double physLeft;
-                double physTop;
-                int marginX = (int)Math.Round(12 * dpiScaleX);
-                int marginY = (int)Math.Round(8 * dpiScaleY);
-
-                if (taskbarAtBottom)
-                {
-                    // Taskbar is at the bottom: place flyout directly above taskbar
-                    double anchorTop = hasValidIconRect ? Math.Min(workArea.Bottom, iconRect.Top) : workArea.Bottom;
-                    physTop = anchorTop - physHeight - marginY;
-                    physLeft = targetPoint.X - (physWidth / 2.0);
-                }
-                else if (taskbarAtTop)
-                {
-                    // Taskbar is at the top: place flyout directly below taskbar
-                    double anchorBottom = hasValidIconRect ? Math.Max(workArea.Top, iconRect.Bottom) : workArea.Top;
-                    physTop = anchorBottom + marginY;
-                    physLeft = targetPoint.X - (physWidth / 2.0);
-                }
-                else if (taskbarAtRight)
-                {
-                    // Taskbar is on the right: place flyout to the left of taskbar
-                    double anchorLeft = hasValidIconRect ? Math.Min(workArea.Right, iconRect.Left) : workArea.Right;
-                    physLeft = anchorLeft - physWidth - marginX;
-                    physTop = targetPoint.Y - (physHeight / 2.0);
-                }
-                else if (taskbarAtLeft)
-                {
-                    // Taskbar is on the left: place flyout to the right of taskbar
-                    double anchorRight = hasValidIconRect ? Math.Max(workArea.Left, iconRect.Right) : workArea.Left;
-                    physLeft = anchorRight + marginX;
-                    physTop = targetPoint.Y - (physHeight / 2.0);
-                }
-                else
-                {
-                    // Auto-hidden taskbar or no taskbar on this monitor
-                    if (targetPoint.Y > workArea.Top + workArea.Height / 2)
-                    {
-                        physTop = workArea.Bottom - physHeight - marginY;
-                    }
-                    else
-                    {
-                        physTop = workArea.Top + marginY;
-                    }
-                    physLeft = targetPoint.X - (physWidth / 2.0);
-                }
-
-                // 6. Firmly clamp within target screen's WorkArea to guarantee 100% full visibility
-                if (physLeft + physWidth > workArea.Right - marginX)
-                {
-                    physLeft = workArea.Right - physWidth - marginX;
-                }
-                if (physLeft < workArea.Left + marginX)
-                {
-                    physLeft = workArea.Left + marginX;
-                }
-                if (physTop + physHeight > workArea.Bottom - marginY)
-                {
-                    physTop = workArea.Bottom - physHeight - marginY;
-                }
-                if (physTop < workArea.Top + marginY)
-                {
-                    physTop = workArea.Top + marginY;
-                }
-
-                // 7. Apply to WPF and Win32
-                Left = physLeft / dpiScaleX;
-                Top = physTop / dpiScaleY;
-
-                var helper = new System.Windows.Interop.WindowInteropHelper(this);
-                if (helper.Handle != IntPtr.Zero)
-                {
-                    NativeMethods.SetWindowPos(
-                        helper.Handle,
-                        NativeMethods.HWND_TOPMOST,
-                        (int)Math.Round(physLeft),
-                        (int)Math.Round(physTop),
-                        (int)Math.Round(physWidth),
-                        (int)Math.Round(physHeight),
-                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
-                }
-
-                App.Log($"[TrayFlyout] Positioned on {targetScreen.DeviceName}: Left={Left:F1}, Top={Top:F1}, W={windowWidth:F1}, H={windowHeight:F1}, dpi={dpiScaleX:F2}");
+                var location = TrayPlacement.Place(workArea, anchor, new System.Drawing.Size(
+                    (int)Math.Ceiling(physWidth), (int)Math.Ceiling(physHeight)), dpiScaleX);
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle();
+                NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST,
+                    location.X, location.Y, 0, 0, NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOSIZE);
+                App.LogDebug($"[TrayFlyout] {targetScreen.DeviceName} anchor={anchor}, position={location}, dpi={dpiScaleX:F2}");
             }
             catch (Exception ex)
             {
@@ -338,6 +235,18 @@ namespace Lumina
         {
             Hide();
             _openDashboardCallback();
+        }
+
+        private void OnMonitorListVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (!FlyoutScroll.IsVisible || !SystemParameters.ClientAreaAnimation) return;
+            var slide = new TranslateTransform();
+            FlyoutScroll.RenderTransform = slide;
+            var duration = TimeSpan.FromMilliseconds(150);
+            slide.BeginAnimation(TranslateTransform.YProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(8, 0, duration));
+            FlyoutScroll.BeginAnimation(OpacityProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(0, 1, duration));
         }
 
         private void OnToggleLinkMonitorsClicked(object sender, RoutedEventArgs e)

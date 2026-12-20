@@ -1,14 +1,15 @@
-What's New in Luminark v1.1.21:
+# Luminark 1.2.0
 
-- Migrated to .NET 10 LTS.
-- Fixed idle registry watcher wakeups and ensured settings changes reach the scheduler immediately.
-- Serialized monitor commands, bounded pending brightness/volume updates, and improved native handle cleanup and shutdown.
-- Prevented delayed monitor discovery from undoing newer brightness changes.
-- Added atomic settings saves with backup recovery and configuration validation.
-- Removed forced memory trimming and moved logging off input/UI paths.
-- Batched rapid tray scroll input and repaired the runtime download/verification path.
-- Added dependency locking, pinned release tools, security checks, and regression coverage.
-- Fixed first activation from tray leaving stale window content on .NET 10.
-- Validated actual display brightness readback and 100 monitor-handle recovery cycles.
+- Navigate the new sidebar to find automation, display, shortcut and power settings.
+- Adjust brightness, speaker volume and video input from each supported display’s dashboard card. Expand Configure inputs to rename ports.
+- Unlink monitors in Quick Controls to use collapsible display cards. The list scrolls while master brightness stays in place.
+- Keep Quick Controls near the tray icon when changing display scale, expanding cards or using the hidden icon menu.
+- Use brightness keys on compatible Logitech keyboards over Bluetooth, Unifying or Logi Bolt. Enable them under Displays.
+- Follow manual Windows Night Light changes and see the next scheduled transition on the dashboard.
+- Fix external brightness control on first launch, exclude inactive laptop panels and restore monitor volume after unmuting.
+- Choose a one-second Lock & Screen Off delay under Power. The default remains three seconds.
+- New profiles follow Night Light, start in the tray at sign-in and open the main window on double-click. Existing preferences are preserved.
 
-The GitHub installer is unsigned while trusted signing enrollment is deferred. Store and WinGet publication are paused.
+[Download the Windows x64 installer](https://github.com/silviuk/Luminark/releases/download/v1.2.0/Luminark-Setup-v1.2.0.exe) · [Full changelog](CHANGELOG.md)
+
+If your keyboard already uses Logi Options+ for brightness, leave Luminark’s Logitech integration off. Display controls depend on the features your monitor exposes through DDC/CI.
