@@ -67,7 +67,7 @@ namespace Lumina
             PreviewMouseWheel += (s, e) =>
             {
                 // Let the viewer handle wheel input whenever some controls are off-screen.
-                if (FlyoutScroll.ScrollableHeight > 0) return;
+                if (FlyoutScroll.IsVisible && FlyoutScroll.ScrollableHeight > 0) return;
                 int step = e.Delta > 0 ? 5 : -5;
                 long newBright = (long)_viewModel.MasterBrightness + step;
                 _viewModel.MasterBrightness = (uint)Math.Clamp(newBright, 0, 100);
@@ -235,6 +235,18 @@ namespace Lumina
         {
             Hide();
             _openDashboardCallback();
+        }
+
+        private void OnMonitorListVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (!FlyoutScroll.IsVisible || !SystemParameters.ClientAreaAnimation) return;
+            var slide = new TranslateTransform();
+            FlyoutScroll.RenderTransform = slide;
+            var duration = TimeSpan.FromMilliseconds(150);
+            slide.BeginAnimation(TranslateTransform.YProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(8, 0, duration));
+            FlyoutScroll.BeginAnimation(OpacityProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(0, 1, duration));
         }
 
         private void OnToggleLinkMonitorsClicked(object sender, RoutedEventArgs e)

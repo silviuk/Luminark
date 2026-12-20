@@ -157,9 +157,19 @@ internal static class Program
             Layout();
             Assert(window.ActualHeight > linked, "Unlinking did not expand the flyout");
             Assert(Math.Abs(window.Top + window.ActualHeight - bottom) < 2, "Flyout lost its bottom anchor");
+            var card = (System.Windows.Controls.ContentPresenter)window.MonitorCards.ItemContainerGenerator.ContainerFromIndex(0);
+            var toggle = (System.Windows.Controls.Primitives.ToggleButton)window.MonitorCards.ItemTemplate.FindName("ExpandCard", card);
+            double expanded = window.ActualHeight;
+            toggle.IsChecked = false;
+            Layout();
+            Assert(window.ActualHeight < expanded, "Monitor card did not collapse");
+            toggle.IsChecked = true;
+            Layout();
+            Assert(Math.Abs(window.ActualHeight - expanded) < 2, "Monitor controls did not return");
             for (int i = 2; i <= 80; i++) monitors.Add(new MonitorInfo { Id = i.ToString(), FriendlyName = $"Display {i}" });
             Layout();
             Assert(window.ActualHeight <= window.MaxHeight + 1 && window.FlyoutScroll.ScrollableHeight > 0, "Flyout overflow was not scrollable");
+            var sliderPosition = window.MasterSlider.TranslatePoint(new Point(), window);
             var wheel = new System.Windows.Input.MouseWheelEventArgs(
                 System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, -120)
             {
@@ -170,6 +180,7 @@ internal static class Program
             wheel.RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent;
             window.FlyoutScroll.RaiseEvent(wheel);
             Layout();
+            Assert(sliderPosition == window.MasterSlider.TranslatePoint(new Point(), window), "Master slider moved during scroll");
             Assert(window.FlyoutScroll.VerticalOffset > 0, "Flyout did not scroll");
             settings.IsMonitorsLinked = true;
             Call(vm, "OnPropertyChanged", nameof(MainViewModel.IsMonitorsLinked));
