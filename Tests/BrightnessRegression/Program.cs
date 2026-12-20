@@ -20,10 +20,16 @@ internal static class Program
         {
             if (args.Contains("--input-discovery"))
             {
-                var keyboards = LogitechDevices.Discover(default).GetAwaiter().GetResult();
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                var keyboards = new List<LogitechDevices.Keyboard>();
+                LogitechDevices.Discover(keyboard =>
+                {
+                    Console.WriteLine($"{keyboard.Kind} keyboard at address {keyboard.Address} after {elapsed.ElapsedMilliseconds} ms");
+                    keyboards.Add(keyboard);
+                }, default).GetAwaiter().GetResult();
+                Console.WriteLine($"Scan complete after {elapsed.ElapsedMilliseconds} ms");
                 foreach (var keyboard in keyboards)
                 {
-                    Console.WriteLine($"{keyboard.Kind} keyboard at address {keyboard.Address}");
                     using var stream = LogitechDevices.Connect(keyboard.Path);
                     LogitechKeys.Listen(stream, _ => { }, default, keyboard.Address, Console.WriteLine).GetAwaiter().GetResult();
                 }
@@ -32,7 +38,7 @@ internal static class Program
                 Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
                 return;
             }
-            if (args.Contains("--hardware-smoke"))
+            if (args.Contains("--hardware-smoke") || args.Contains("--first-step"))
             {
                 uint? restore = null;
                 int option = Array.IndexOf(args, "--restore-brightness");
@@ -42,7 +48,7 @@ internal static class Program
                         throw new ArgumentException("Expected a restore brightness between 0 and 100.");
                     restore = value;
                 }
-                HardwareChecks.Run(restore);
+                HardwareChecks.Run(restore, args.Contains("--first-step"));
             }
             else Run();
         }

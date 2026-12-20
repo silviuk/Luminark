@@ -56,6 +56,24 @@ internal static class InputChecks
         Require(LogitechDevices.Identify(0x46d, 0xb35b, 0xff43, 0x202) == LogitechDevices.Transport.Bluetooth,
             "Direct Bluetooth detection");
 
+        var endpoint = new LogitechDevices.Endpoint(first, LogitechDevices.Transport.Unifying, 2);
+        var replies = new byte[6 * 20];
+        for (int i = 0; i < 6; i++)
+        {
+            byte[] header = [0x11, 0xff, 0x83, 0xb5, (byte)(0x20 + i)];
+            header.CopyTo(replies, i * 20);
+            replies[i * 20 + 11] = (byte)(i == 0 ? 1 : 2);
+        }
+        using var reader = new MemoryStream(replies);
+        using var writer = new MemoryStream();
+        int found = 0;
+        await LogitechDevices.ScanSlots(reader, writer, endpoint, keyboard =>
+        {
+            Require(keyboard.Address == 1 && writer.Length == 7, "Waited for later slots before starting keyboard");
+            found++;
+        }, default);
+        Require(found == 1 && writer.Length == 42, "Receiver scan skipped slots or claimed a mouse");
+
         foreach (ushort product in new ushort[] { 0xc52b, 0xc532, 0xc548 })
         {
             bool bolt = product == 0xc548;

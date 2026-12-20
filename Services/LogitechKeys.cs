@@ -32,19 +32,25 @@ internal sealed class LogitechKeys(Dispatcher dispatcher, Action<bool> step) : I
             {
                 while (!token.IsCancellationRequested)
                 {
-                    var keyboards = await LogitechDevices.Discover(token);
+                    var keyboards = new HashSet<LogitechDevices.Keyboard>();
+                    await LogitechDevices.Discover(keyboard =>
+                    {
+                        if (!keyboards.Add(keyboard)) return;
+                        if (sessions.TryGetValue(keyboard, out var existing))
+                        {
+                            if (!existing.Work.IsCompleted) return;
+                            existing.Stop.Dispose();
+                        }
+                        var deviceStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        sessions[keyboard] = (deviceStop, RunDevice(keyboard, deviceStop.Token));
+                    }, token);
                     foreach (var (keyboard, session) in sessions.ToArray())
                     {
-                        if (keyboards.Contains(keyboard) && !session.Work.IsCompleted) continue;
+                        if (keyboards.Contains(keyboard)) continue;
                         session.Stop.Cancel();
                         await session.Work;
                         session.Stop.Dispose();
                         sessions.Remove(keyboard);
-                    }
-                    foreach (var keyboard in keyboards.Except(sessions.Keys).ToArray())
-                    {
-                        var deviceStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        sessions.Add(keyboard, (deviceStop, RunDevice(keyboard, deviceStop.Token)));
                     }
                     await Task.Delay(TimeSpan.FromSeconds(4), token);
                 }
@@ -144,7 +150,7 @@ internal sealed class LogitechKeys(Dispatcher dispatcher, Action<bool> step) : I
                 byte current = await Command(feature, 2, 0, key, 0, stop);
                 probe?.Invoke($"Brightness control {key:X2}, flags {current:X2}");
                 // Temporary and persistent diversions both belong to the existing owner.
-                if ((current & 0x05) != 0) return;
+                if (probe == null && (current & 0x05) != 0) return;
             }
             if (probe != null) return;
             foreach (byte key in new[] { Down, Up })
@@ -155,6 +161,7 @@ internal sealed class LogitechKeys(Dispatcher dispatcher, Action<bool> step) : I
                     throw new IOException("Keyboard did not divert brightness key");
             }
 
+            App.Log($"Logitech brightness keys ready at address {address}");
             while (true)
             {
                 // Keep exactly one read outstanding across repeat ticks.

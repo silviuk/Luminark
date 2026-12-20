@@ -109,15 +109,14 @@ internal static class LogitechDevices
         return path[..collection] + path[instance..suffix];
     }
 
-    internal static async Task<HashSet<Keyboard>> Discover(CancellationToken stop)
+    internal static async Task Discover(Action<Keyboard> found, CancellationToken stop)
     {
         var devices = Interfaces().ToArray();
-        var result = new HashSet<Keyboard>();
         foreach (var endpoint in devices)
         {
             if (endpoint.Kind == Transport.Bluetooth)
             {
-                result.Add(new Keyboard(endpoint.Path, 0xff, endpoint.Kind));
+                found(new Keyboard(endpoint.Path, 0xff, endpoint.Kind));
                 continue;
             }
             if (endpoint.Usage != 2) continue;
@@ -129,18 +128,25 @@ internal static class LogitechDevices
                 if (command.Path == null) continue;
                 using var writer = Connect(command.Path);
                 using var reader = Connect(endpoint.Path);
-                for (byte slot = 1; slot <= 6; slot++)
-                {
-                    if (await IsKeyboard(reader, writer, endpoint.Kind, slot, stop))
-                        result.Add(new Keyboard(endpoint.Path, slot, endpoint.Kind));
-                }
+                await ScanSlots(reader, writer, endpoint, found, stop);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 App.Log($"Logitech receiver unavailable: {ex.Message}");
             }
         }
-        return result;
+    }
+
+    internal static async Task ScanSlots(Stream reader, Stream writer, Endpoint endpoint,
+        Action<Keyboard> found, CancellationToken stop)
+    {
+        // Empty receiver slots can each take 300 ms to time out. Start listening
+        // as soon as the keyboard responds, while the other slots are checked.
+        for (byte slot = 1; slot <= 6; slot++)
+        {
+            if (await IsKeyboard(reader, writer, endpoint.Kind, slot, stop))
+                found(new Keyboard(endpoint.Path, slot, endpoint.Kind));
+        }
     }
 
     private static IEnumerable<Endpoint> Interfaces()

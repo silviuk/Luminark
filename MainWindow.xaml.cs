@@ -13,7 +13,6 @@ namespace Lumina
 {
     public partial class MainWindow : Window
     {
-        private readonly LogitechKeys _keyboard;
         private readonly MainViewModel _viewModel;
         private System.Windows.Forms.NotifyIcon? _notifyIcon;
         private TrayFlyoutWindow? _flyoutWindow;
@@ -40,8 +39,6 @@ namespace Lumina
             App.Log("[MainWindow] Constructor started");
             _viewModel = viewModel;
             DataContext = _viewModel;
-            _keyboard = new LogitechKeys(Dispatcher, viewModel.StepMasterBrightness);
-            _keyboard.Enable(viewModel.LogitechKeysEnabled);
 
             App.Log("[MainWindow] Calling InitializeComponent");
             InitializeComponent();
@@ -68,8 +65,6 @@ namespace Lumina
 
             _viewModel.PropertyChanged += (s, e) =>
             {
-                if (!_cleanupStarted && e.PropertyName == nameof(MainViewModel.LogitechKeysEnabled))
-                    _keyboard.Enable(_viewModel.LogitechKeysEnabled);
                 if (e.PropertyName == nameof(MainViewModel.IsLightTheme) ||
                     e.PropertyName == nameof(MainViewModel.IsSystemLightTheme))
                 {
@@ -329,7 +324,6 @@ namespace Lumina
         {
             if (_cleanupStarted) return;
             _cleanupStarted = true;
-            _keyboard.Dispose();
             _isExplicitExit = true;
             try
             {

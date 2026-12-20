@@ -17,6 +17,7 @@ namespace Lumina.ViewModels
         private readonly NightLightService _nightLightService;
         private readonly SettingsService _settingsService;
         private readonly ScheduleService _scheduleService;
+        private readonly LogitechKeys _keyboard;
 
         private AppSettings _settings;
         private int _disposed;
@@ -82,24 +83,36 @@ namespace Lumina.ViewModels
                 App.Log($"[MainViewModel] Could not hook SystemEvents or check lock state: {ex.Message}");
             }
 
-            App.Log("MainViewModel: RefreshMonitors started");
-            RefreshMonitors();
-            App.Log("MainViewModel: RefreshMonitors completed");
-
-            UpdateThemeProperties();
-
-            App.Log("MainViewModel: RefreshNightLightInfo started");
-            RefreshNightLightInfo();
-            App.Log("MainViewModel: RefreshNightLightInfo completed");
-
-            UpdateExecutionState();
-
-            if (_settings.PreventSleep)
+            // Scan HID devices while the UI thread enumerates displays. Key steps
+            // are dispatched on that thread after the monitor list is populated.
+            _keyboard = new LogitechKeys(System.Windows.Threading.Dispatcher.CurrentDispatcher, StepMasterBrightness);
+            _keyboard.Enable(LogitechKeysEnabled);
+            try
             {
-                System.Threading.Tasks.Task.Delay(2500).ContinueWith(_ =>
+                App.Log("MainViewModel: RefreshMonitors started");
+                RefreshMonitors();
+                App.Log("MainViewModel: RefreshMonitors completed");
+
+                UpdateThemeProperties();
+
+                App.Log("MainViewModel: RefreshNightLightInfo started");
+                RefreshNightLightInfo();
+                App.Log("MainViewModel: RefreshNightLightInfo completed");
+
+                UpdateExecutionState();
+
+                if (_settings.PreventSleep)
                 {
-                    System.Windows.Application.Current?.Dispatcher.Invoke(() => ReapplyAwakeState());
-                });
+                    System.Threading.Tasks.Task.Delay(2500).ContinueWith(_ =>
+                    {
+                        System.Windows.Application.Current?.Dispatcher.Invoke(() => ReapplyAwakeState());
+                    });
+                }
+            }
+            catch
+            {
+                _keyboard.Dispose();
+                throw;
             }
         }
 
@@ -1560,6 +1573,7 @@ namespace Lumina.ViewModels
             {
                 if (value == _settings.LogitechKeysEnabled) return;
                 _settings.LogitechKeysEnabled = value;
+                _keyboard.Enable(value);
                 OnPropertyChanged();
                 SaveSettings();
             }
@@ -1660,6 +1674,7 @@ namespace Lumina.ViewModels
             _settings.BrightnessDownShortcut = "Ctrl+Alt+Down";
             _settings.BrightnessStep = 5;
             _settings.LogitechKeysEnabled = false;
+            _keyboard.Enable(false);
             OnPropertyChanged(nameof(LogitechKeysEnabled));
             _settings.SyncLaptopBrightnessKeys = true;
             _settings.EnableBrightnessOsd = true;
@@ -2331,6 +2346,7 @@ namespace Lumina.ViewModels
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _keyboard?.Dispose();
             try
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;

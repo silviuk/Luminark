@@ -3,7 +3,7 @@ using Lumina.Services;
 
 internal static class HardwareChecks
 {
-    internal static void Run(uint? restoreBrightness = null)
+    internal static void Run(uint? restoreBrightness = null, bool firstStepOnly = false)
     {
         if (NativeMethods.IsWorkstationLocked())
             throw new InvalidOperationException("Unlock the workstation before hardware acceptance; sleeping displays will not be probed.");
@@ -18,6 +18,15 @@ internal static class HardwareChecks
             Console.WriteLine($"Hardware baseline: brightness={original}, handle={monitor.PhysicalHandle}");
             try
             {
+                if (monitor.MaxBrightness <= monitor.MinBrightness)
+                    throw new InvalidOperationException("Monitor has no adjustable brightness range.");
+                uint first = original < monitor.MaxBrightness ? original + 1 : original - 1;
+                service.SetBrightness(monitor, first);
+                service.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+                if (ReadBrightness(monitor) != first) throw new InvalidOperationException("First brightness step was lost.");
+                Console.WriteLine($"PASS: first brightness step read back at {first}%");
+                if (firstStepOnly) continue;
+
                 // A small reversible burst, followed by readback from the actual display.
                 uint target = original;
                 for (uint i = 1; i <= 5; i++)

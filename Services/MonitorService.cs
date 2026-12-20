@@ -43,6 +43,7 @@ namespace Lumina.Services
         private readonly object _workersGate = new();
         private readonly Dictionary<string, LatestMonitorWorker> _workers = new();
         private readonly Dictionary<string, IntPtr> _physicalHandles = new();
+        private readonly HashSet<string> _verifiedDisplays = new();
         private sealed class BrightnessRequest(long version, uint value)
         {
             internal readonly long Version = version;
@@ -468,20 +469,27 @@ namespace Lumina.Services
                 try
                 {
                     if (_brightnessOverride != null) _brightnessOverride(monitor, target);
-                    else if (monitor.Type == MonitorType.DdcCi) ApplyDdcBrightness(monitor, target);
+                    else if (monitor.Type == MonitorType.DdcCi) ApplyDdcBrightness(monitor, request);
                     else if (monitor.Type == MonitorType.WmiInternal) SetWmiBrightness(target, monitor.InstanceName);
                 }
                 finally { Volatile.Write(ref request.Completed, 1); }
             });
         }
-        private void ApplyDdcBrightness(MonitorInfo monitor, uint brightness)
+        private static bool BrightnessMatches(IntPtr handle, uint target)
+        {
+            if (NativeMethods.GetMonitorBrightness(handle, out _, out uint value, out _) && value == target)
+                return true;
+            return NativeMethods.GetVCPFeatureAndVCPFeatureReply(handle, 0x10, out _, out value, out _) &&
+                value == target;
+        }
+
+        private void ApplyDdcBrightness(MonitorInfo monitor, BrightnessRequest request)
         {
             lock (_lock)
             {
-                if (Volatile.Read(ref _disposed) != 0 || !ResolveHandle(monitor)) return;
-
-                if (!monitor.IsActive) return;
-
+                if (Volatile.Read(ref _disposed) != 0 || !monitor.IsActive) return;
+                uint brightness = request.Value;
+                if (!ResolveHandle(monitor)) return;
                 bool success = false;
                 IntPtr handle = monitor.PhysicalHandle;
 
@@ -513,9 +521,22 @@ namespace Lumina.Services
                     }
                 }
 
-                // 3. Handle re-acquisition if calls failed or handle was zero
+                // Some display drivers acknowledge the first write while the panel
+                // is still waking. Verify once per detection, off the UI thread.
+                if (success && !_verifiedDisplays.Contains(monitor.Id))
+                {
+                    if (BrightnessMatches(handle, brightness))
+                        _verifiedDisplays.Add(monitor.Id);
+                    else
+                    {
+                        App.Log($"[MonitorService] Initial brightness {brightness}% unconfirmed on {monitor.FriendlyName}");
+                        success = false;
+                    }
+                }
+
                 if (!success)
                 {
+                    if (!_brightnessRequests.TryGetValue(monitor.Id, out var latest) || latest != request) return;
                     App.Log($"[MonitorService] DDC/CI commands failed. Attempting handle re-acquisition for {monitor.FriendlyName} ({monitor.Id})...");
                     if (TryReacquirePhysicalHandle(monitor))
                     {
@@ -525,6 +546,10 @@ namespace Lumina.Services
                             // Retry with both low-level and high-level
                             success = NativeMethods.SetVCPFeature(handle, 0x10, brightness) ||
                                       NativeMethods.SetMonitorBrightness(handle, brightness);
+                            if (success && BrightnessMatches(handle, brightness))
+                                _verifiedDisplays.Add(monitor.Id);
+                            else
+                                success = false;
                             App.Log($"[MonitorService] Re-acquired handle={handle}, retry brightness result={success}");
                         }
                     }
@@ -579,6 +604,7 @@ namespace Lumina.Services
                                 _monitorGroups.Add(new PhysicalMonitorGroup(new[] { candidate }));
                                 monitor.PhysicalHandle = found;
                                 _physicalHandles[monitor.Id] = found;
+                                _verifiedDisplays.Remove(monitor.Id);
                             }
                             else NativeMethods.DestroyPhysicalMonitor(candidate.hPhysicalMonitor);
                         }
@@ -919,6 +945,7 @@ namespace Lumina.Services
             }
             _monitorGroups.Clear();
             _physicalHandles.Clear();
+            _verifiedDisplays.Clear();
         }
 
         public void Dispose()
