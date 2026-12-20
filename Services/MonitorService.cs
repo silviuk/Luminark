@@ -86,7 +86,9 @@ namespace Lumina.Services
         {
             if (!_physicalHandles.TryGetValue(monitor.Id, out var handle)) return false;
             monitor.PhysicalHandle = handle;
-            return handle != IntPtr.Zero;
+            // DXVA2 can assign zero to the first physical display. Membership in
+            // the current enumeration distinguishes it from a missing handle.
+            return true;
         }
 
         internal uint GetDetectedBrightness(MonitorInfo detected)
@@ -132,6 +134,8 @@ namespace Lumina.Services
                 App.Log("EnumerateMonitors: started");
                 CleanupPhysicalMonitors();
                 var results = new List<MonitorInfo>();
+                var desktopModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool completeTopology = true;
                 int monitorIndex = 1;
 
                 // 1. External / DDC/CI monitors via dxva2
@@ -148,6 +152,19 @@ namespace Lumina.Services
                             {
                                 devName = mi.szDevice ?? "";
                             }
+
+                            // WMI can expose a laptop panel even in "Second screen only" mode.
+                            var device = new NativeMethods.DISPLAY_DEVICE { cb = Marshal.SizeOf<NativeMethods.DISPLAY_DEVICE>() };
+                            bool identified = false;
+                            for (uint index = 0; devName.Length > 0 && NativeMethods.EnumDisplayDevices(devName, index, ref device, 0); index++)
+                            {
+                                if ((device.StateFlags & 1) == 0) continue;
+                                var parts = device.DeviceID?.Split('\\');
+                                if (parts == null || parts.Length < 2) { completeTopology = false; continue; }
+                                desktopModels.Add(parts[1]);
+                                identified = true;
+                            }
+                            completeTopology &= identified;
 
                             if (NativeMethods.GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) && count > 0)
                             {
@@ -411,6 +428,8 @@ namespace Lumina.Services
                                     var parts = instanceName.Split('\\');
                                     if (parts.Length > 1)
                                     {
+                                        if (completeTopology && desktopModels.Count > 0 && !desktopModels.Contains(parts[1]))
+                                            continue;
                                         friendly = $"Laptop Screen ({parts[1]})";
                                     }
                                 }
@@ -444,7 +463,7 @@ namespace Lumina.Services
                 foreach (var id in _lastBrightness.Keys.Where(id => !connected.Contains(id)).ToArray())
                     _lastBrightness.Remove(id);
 
-                var activeHandles = results.Select(m => m.PhysicalHandle).ToHashSet();
+                var activeHandles = results.Where(m => m.Type == MonitorType.DdcCi).Select(m => m.PhysicalHandle).ToHashSet();
                 foreach (var group in _monitorGroups.ToArray())
                 {
                     if (!activeHandles.Contains(group.Monitors[0].hPhysicalMonitor))
@@ -510,32 +529,29 @@ namespace Lumina.Services
                 bool success = false;
                 IntPtr handle = monitor.PhysicalHandle;
 
-                if (handle != IntPtr.Zero)
+                try
                 {
-                    try
+                    // 1. Try High-Level SetMonitorBrightness
+                    success = NativeMethods.SetMonitorBrightness(handle, brightness);
+                    if (!success)
                     {
-                        // 1. Try High-Level SetMonitorBrightness
-                        success = NativeMethods.SetMonitorBrightness(handle, brightness);
+                        int err = Marshal.GetLastWin32Error();
+                        // 2. Immediately try Low-Level VESA MCCS VCP 0x10 (Luminance)
+                        success = NativeMethods.SetVCPFeature(handle, 0x10, brightness);
                         if (!success)
                         {
-                            int err = Marshal.GetLastWin32Error();
-                            // 2. Immediately try Low-Level VESA MCCS VCP 0x10 (Luminance)
-                            success = NativeMethods.SetVCPFeature(handle, 0x10, brightness);
-                            if (!success)
-                            {
-                                int vcpErr = Marshal.GetLastWin32Error();
-                                App.Log($"[MonitorService] SetMonitorBrightness failed (0x{err:X8}), SetVCPFeature(0x10) failed (0x{vcpErr:X8}) on {monitor.FriendlyName} (handle={handle})");
-                            }
-                            else
-                            {
-                                App.Log($"[MonitorService] Low-level SetVCPFeature(0x10, {brightness}%) succeeded on {monitor.FriendlyName}");
-                            }
+                            int vcpErr = Marshal.GetLastWin32Error();
+                            App.Log($"[MonitorService] SetMonitorBrightness failed (0x{err:X8}), SetVCPFeature(0x10) failed (0x{vcpErr:X8}) on {monitor.FriendlyName} (handle={handle})");
+                        }
+                        else
+                        {
+                            App.Log($"[MonitorService] Low-level SetVCPFeature(0x10, {brightness}%) succeeded on {monitor.FriendlyName}");
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        App.Log($"[MonitorService] DDC/CI brightness exception on {monitor.FriendlyName}: {ex.Message}");
-                    }
+                }
+                catch (Exception ex)
+                {
+                    App.Log($"[MonitorService] DDC/CI brightness exception on {monitor.FriendlyName}: {ex.Message}");
                 }
 
                 // Some display drivers acknowledge the first write while the panel
@@ -558,17 +574,14 @@ namespace Lumina.Services
                     if (TryReacquirePhysicalHandle(monitor))
                     {
                         handle = monitor.PhysicalHandle;
-                        if (handle != IntPtr.Zero)
-                        {
-                            // Retry with both low-level and high-level
-                            success = NativeMethods.SetVCPFeature(handle, 0x10, brightness) ||
-                                      NativeMethods.SetMonitorBrightness(handle, brightness);
-                            if (success && BrightnessMatches(handle, brightness))
-                                _verifiedDisplays.Add(monitor.Id);
-                            else
-                                success = false;
-                            App.Log($"[MonitorService] Re-acquired handle={handle}, retry brightness result={success}");
-                        }
+                        // Retry with both low-level and high-level
+                        success = NativeMethods.SetVCPFeature(handle, 0x10, brightness) ||
+                                  NativeMethods.SetMonitorBrightness(handle, brightness);
+                        if (success && BrightnessMatches(handle, brightness))
+                            _verifiedDisplays.Add(monitor.Id);
+                        else
+                            success = false;
+                        App.Log($"[MonitorService] Re-acquired handle={handle}, retry brightness result={success}");
                     }
                 }
                 if (success && !string.IsNullOrEmpty(monitor.PnpDeviceId))
@@ -581,7 +594,7 @@ namespace Lumina.Services
             lock (_lock)
             {
                 if (Volatile.Read(ref _disposed) != 0 || !monitor.IsActive) return false;
-                IntPtr found = IntPtr.Zero;
+                bool found = false;
                 NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
                     (IntPtr hMon, IntPtr hdc, ref NativeMethods.Rect rect, IntPtr data) =>
                     {
@@ -595,7 +608,7 @@ namespace Lumina.Services
                         {
                             var candidate = physical[i];
                             bool matches = false;
-                            if (found == IntPtr.Zero)
+                            if (!found)
                             {
                                 if (!string.IsNullOrEmpty(monitor.PnpDeviceId))
                                 {
@@ -612,7 +625,7 @@ namespace Lumina.Services
                             }
                             if (matches)
                             {
-                                found = candidate.hPhysicalMonitor;
+                                found = true;
                                 monitor.HMonitor = hMon;
                                 foreach (var old in _monitorGroups.Where(g =>
                                     g.Monitors[0].hPhysicalMonitor == monitor.PhysicalHandle).ToArray())
@@ -621,15 +634,15 @@ namespace Lumina.Services
                                     _monitorGroups.Remove(old);
                                 }
                                 _monitorGroups.Add(new PhysicalMonitorGroup(new[] { candidate }));
-                                monitor.PhysicalHandle = found;
-                                _physicalHandles[monitor.Id] = found;
+                                monitor.PhysicalHandle = candidate.hPhysicalMonitor;
+                                _physicalHandles[monitor.Id] = candidate.hPhysicalMonitor;
                                 _verifiedDisplays.Remove(monitor.Id);
                             }
                             else NativeMethods.DestroyPhysicalMonitor(candidate.hPhysicalMonitor);
                         }
-                        return found == IntPtr.Zero;
+                        return !found;
                     }, IntPtr.Zero);
-                return found != IntPtr.Zero;
+                return found;
             }
         }
         public void SetAllBrightness(IEnumerable<MonitorInfo> monitors, uint brightness)
@@ -724,7 +737,7 @@ namespace Lumina.Services
             {
                 if (Volatile.Read(ref _disposed) != 0 || !ResolveHandle(monitor)) return false;
 
-                if (monitor.Type != MonitorType.DdcCi || monitor.PhysicalHandle == IntPtr.Zero || !monitor.IsActive)
+                if (monitor.Type != MonitorType.DdcCi || !monitor.IsActive)
                     return false;
 
                 try
@@ -777,7 +790,7 @@ namespace Lumina.Services
             {
                 if (Volatile.Read(ref _disposed) != 0 || !ResolveHandle(monitor)) return null;
 
-                if (monitor.Type != MonitorType.DdcCi || monitor.PhysicalHandle == IntPtr.Zero || !monitor.IsActive)
+                if (monitor.Type != MonitorType.DdcCi || !monitor.IsActive)
                     return null;
 
                 try
@@ -824,12 +837,6 @@ namespace Lumina.Services
                 if (monitor.Type != MonitorType.DdcCi || !monitor.IsActive) return;
                 try
                 {
-                    if (monitor.PhysicalHandle == IntPtr.Zero)
-                    {
-                        TryReacquirePhysicalHandle(monitor);
-                    }
-                    if (monitor.PhysicalHandle == IntPtr.Zero) return;
-
                     // VCP 0xD6: 0x01 = On, 0x02 = Standby, 0x03 = Suspend, 0x04 = Off.
                     // Never send 0x04 (Soft Power Off) as it turns off the scaler/USB-C PD controller on LG monitors,
                     // preventing wake-on-signal and requiring an AC mains power cycle. Map 0x04 to 0x02 (DPMS Standby).

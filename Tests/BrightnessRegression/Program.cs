@@ -42,7 +42,7 @@ internal static class Program
             {
                 using var service = new MonitorService();
                 foreach (var m in service.EnumerateMonitors())
-                    Console.WriteLine($"{m.Type}: {m.CurrentBrightness}% ({m.MinBrightness}..{m.MaxBrightness})");
+                    Console.WriteLine($"{m.Type}: {m.CurrentBrightness}% ({m.MinBrightness}..{m.MaxBrightness}) handle={m.PhysicalHandle}");
                 return;
             }
             if (args.Contains("--keyboard-startup"))
@@ -75,6 +75,15 @@ internal static class Program
     private static void Run()
     {
         _ = new Application();
+        using (var service = new MonitorService())
+        {
+            var handles = (Dictionary<string, IntPtr>)typeof(MonitorService).GetField("_physicalHandles", Private)!.GetValue(service)!;
+            var monitor = new MonitorInfo { Id = "LG", Type = MonitorType.DdcCi };
+            var resolve = typeof(MonitorService).GetMethod("ResolveHandle", Private)!;
+            Assert(!(bool)resolve.Invoke(service, [monitor])!, "Missing display must be rejected");
+            handles[monitor.Id] = IntPtr.Zero;
+            Assert((bool)resolve.Invoke(service, [monitor])!, "DXVA2 handle zero must be accepted");
+        }
         CheckHardwareBurst(linked: true);
         CheckHardwareBurst(linked: false);
         CheckHardwareBurst(linked: true, enabled: false);
@@ -106,6 +115,7 @@ internal static class Program
         vm.PrepareBrightnessKeysAsync().GetAwaiter().GetResult();
         Assert(external.IsActive && external.PhysicalHandle == initialHandle, "Startup discarded a detected display");
         Console.WriteLine("PASS: startup retained the detected external monitor");
+        Console.WriteLine($"Startup handle={initialHandle}, active displays={vm.Monitors.Count(m => m.IsActive)}");
         if (Environment.GetCommandLineArgs().Contains("--repeat-scan"))
         {
             vm.RefreshMonitors(forceRecreate: true);
