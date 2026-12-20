@@ -18,6 +18,15 @@ internal static class Program
         Lumina.App.SuppressLogging = true; // Fixtures must never write to the user's application log.
         try
         {
+            if (args.Contains("--input-discovery"))
+            {
+                var devices = LogitechDevices.Discover().ToArray();
+                Console.WriteLine($"Logitech HID++ Bluetooth interfaces: {devices.Length}");
+                using var night = new NightLightService(false);
+                var info = night.GetNightLightInfo();
+                Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
+                return;
+            }
             if (args.Contains("--hardware-smoke"))
             {
                 uint? restore = null;
@@ -49,6 +58,7 @@ internal static class Program
         CheckRapidDebounce();
         ReliabilityChecks.Run();
         ThemeChecks.Run();
+        InputChecks.Run();
         Console.WriteLine("PASS: rapid hardware events, linked/independent/disabled sync, user edits, debounce cancellation");
     }
 

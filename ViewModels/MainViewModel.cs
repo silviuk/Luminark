@@ -1553,6 +1553,18 @@ namespace Lumina.ViewModels
             }
         }
 
+        public bool LogitechKeysEnabled
+        {
+            get => _settings.LogitechKeysEnabled;
+            set
+            {
+                if (value == _settings.LogitechKeysEnabled) return;
+                _settings.LogitechKeysEnabled = value;
+                OnPropertyChanged();
+                SaveSettings();
+            }
+        }
+
         public bool SyncLaptopBrightnessKeys
         {
             get => _settings.SyncLaptopBrightnessKeys;
@@ -1647,6 +1659,8 @@ namespace Lumina.ViewModels
             _settings.BrightnessUpShortcut = "Ctrl+Alt+Up";
             _settings.BrightnessDownShortcut = "Ctrl+Alt+Down";
             _settings.BrightnessStep = 5;
+            _settings.LogitechKeysEnabled = false;
+            OnPropertyChanged(nameof(LogitechKeysEnabled));
             _settings.SyncLaptopBrightnessKeys = true;
             _settings.EnableBrightnessOsd = true;
             OnPropertyChanged(nameof(EnableGlobalShortcuts));
@@ -2078,6 +2092,17 @@ namespace Lumina.ViewModels
                 if (_settings.SyncWithNightLight)
                 {
                     var info = _nightLightService.GetNightLightInfo();
+                    if (_settings.NightLightSyncMode == 0)
+                    {
+                        if (info.ScheduleEnabled && info.CustomHours &&
+                            info.ScheduleStart is TimeSpan start && info.ScheduleEnd is TimeSpan end)
+                        {
+                            return NightLightService.IsTimeBetween(now, start, end)
+                                ? $"Night Light schedule ends at {end:hh\\:mm}"
+                                : $"Night Light schedule starts at {start:hh\\:mm}";
+                        }
+                        if (!info.ScheduleEnabled) return NightLightStatusText;
+                    }
                     if (info.Sunset.HasValue && info.Sunrise.HasValue)
                     {
                         var dayStart = info.Sunrise.Value;

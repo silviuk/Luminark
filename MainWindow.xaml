@@ -1021,6 +1021,17 @@
 
                                 <Separator Margin="0,12,0,12" />
 
+                                <DockPanel>
+                                    <ui:ToggleSwitch DockPanel.Dock="Right" VerticalAlignment="Center"
+                                                     IsChecked="{Binding LogitechKeysEnabled, Mode=TwoWay}" />
+                                    <StackPanel Margin="0,0,16,0">
+                                        <TextBlock Text="Logitech Bluetooth brightness keys" FontWeight="Medium" FontSize="14" />
+                                        <TextBlock Text="Use a compatible keyboard to adjust master brightness. Leave off if Logi Options+ manages these keys."
+                                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                </DockPanel>
+                                <Separator Margin="0,12,0,12" />
+
                                 <!-- Show Brightness OSD -->
                                 <Grid>
                                     <Grid.ColumnDefinitions>
