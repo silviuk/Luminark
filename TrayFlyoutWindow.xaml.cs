@@ -61,8 +61,12 @@ namespace Lumina
                 }
             };
 
+            SizeChanged += (_, _) => QueueReposition();
+
             PreviewMouseWheel += (s, e) =>
             {
+                // Let the viewer handle wheel input whenever some controls are off-screen.
+                if (FlyoutScroll.ScrollableHeight > 0) return;
                 int step = e.Delta > 0 ? 5 : -5;
                 long newBright = (long)_viewModel.MasterBrightness + step;
                 _viewModel.MasterBrightness = (uint)Math.Clamp(newBright, 0, 100);
@@ -71,6 +75,19 @@ namespace Lumina
         }
 
         private System.Drawing.Point? _lastAnchorPoint;
+        private bool _repositionPending;
+        private NativeMethods.Rect? _openingIconRect;
+
+        private void QueueReposition()
+        {
+            if (_repositionPending || !IsVisible) return;
+            _repositionPending = true;
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
+            {
+                _repositionPending = false;
+                if (IsVisible) UpdatePosition(_lastAnchorPoint);
+            });
+        }
 
         public void SetAnchorPoint(System.Drawing.Point pt)
         {
@@ -79,26 +96,19 @@ namespace Lumina
 
         public void ShowNearTray(System.Drawing.Point? anchorPoint = null)
         {
-            if (anchorPoint.HasValue && anchorPoint.Value != System.Drawing.Point.Empty)
-            {
-                _lastAnchorPoint = anchorPoint;
-            }
-
+            _lastAnchorPoint = anchorPoint ?? _lastAnchorPoint;
+            // Keep the opening anchor for the entire popup lifetime, even if the
+            // overflow panel disappears or the pointer moves during layout.
+            _openingIconRect = _scrollHook.TryGetTrayIconRect(out var rect) && IsValidRectOnAnyScreen(rect)
+                ? rect : null;
+            FlyoutScroll.ScrollToTop();
             UpdatePosition(_lastAnchorPoint);
             UpdateDwmTheme();
             Show();
             Activate();
             Focus();
 
-            // Perform secondary pass once visual tree and font styles are realized on target monitor
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, () =>
-            {
-                if (IsVisible)
-                {
-                    UpdatePosition(_lastAnchorPoint);
-                }
-            });
-
+            QueueReposition();
             _ = _viewModel.RefreshCurrentInputsAsync();
         }
 
@@ -153,8 +163,8 @@ namespace Lumina
             try
             {
                 // 1. Determine anchor target: prefer actual tray icon bounding rect from Shell
-                NativeMethods.Rect iconRect = default;
-                bool hasValidIconRect = _scrollHook.TryGetTrayIconRect(out iconRect) && IsValidRectOnAnyScreen(iconRect);
+                NativeMethods.Rect iconRect = _openingIconRect.GetValueOrDefault();
+                bool hasValidIconRect = _openingIconRect.HasValue;
 
                 System.Drawing.Point targetPoint;
                 if (hasValidIconRect)
@@ -217,12 +227,11 @@ namespace Lumina
                 if (dpiScaleY <= 0) dpiScaleY = 1.0;
 
                 // 4. Measure layout size in DIPs and enforce MaxHeight
-                double maxAllowedDipHeight = Math.Max(240, (workArea.Height / dpiScaleY) - 20);
+                double maxAllowedDipHeight = Math.Max(1, (workArea.Height / dpiScaleY) - 20);
                 MaxHeight = maxAllowedDipHeight;
 
-                Measure(new System.Windows.Size(Width, maxAllowedDipHeight));
-                double windowWidth = ActualWidth > 0 ? ActualWidth : Width;
-                double windowHeight = DesiredSize.Height > 0 ? DesiredSize.Height : (ActualHeight > 0 ? ActualHeight : 460);
+                double windowWidth = Width;
+                double windowHeight = IsVisible && ActualHeight > 0 ? ActualHeight : 460;
                 windowHeight = Math.Min(windowHeight, maxAllowedDipHeight);
 
                 double physWidth = windowWidth * dpiScaleX;
@@ -299,21 +308,19 @@ namespace Lumina
                     physTop = workArea.Top + marginY;
                 }
 
-                // 7. Apply to WPF and Win32
-                Left = physLeft / dpiScaleX;
-                Top = physTop / dpiScaleY;
-
+                // Only move the HWND. WPF owns its size through SizeToContent and MaxHeight.
                 var helper = new System.Windows.Interop.WindowInteropHelper(this);
-                if (helper.Handle != IntPtr.Zero)
+                if (helper.Handle == IntPtr.Zero)
+                {
+                    Left = physLeft / dpiScaleX;
+                    Top = physTop / dpiScaleY;
+                }
+                else
                 {
                     NativeMethods.SetWindowPos(
-                        helper.Handle,
-                        NativeMethods.HWND_TOPMOST,
-                        (int)Math.Round(physLeft),
-                        (int)Math.Round(physTop),
-                        (int)Math.Round(physWidth),
-                        (int)Math.Round(physHeight),
-                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                        helper.Handle, NativeMethods.HWND_TOPMOST,
+                        (int)Math.Round(physLeft), (int)Math.Round(physTop), 0, 0,
+                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOSIZE);
                 }
 
                 App.Log($"[TrayFlyout] Positioned on {targetScreen.DeviceName}: Left={Left:F1}, Top={Top:F1}, W={windowWidth:F1}, H={windowHeight:F1}, dpi={dpiScaleX:F2}");

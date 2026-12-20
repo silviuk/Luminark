@@ -38,6 +38,11 @@ internal static class Program
                 Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
                 return;
             }
+            if (args.Contains("--flyout-layout"))
+            {
+                CheckFlyoutLayout();
+                return;
+            }
             if (args.Contains("--read-displays"))
             {
                 using var service = new MonitorService();
@@ -102,6 +107,59 @@ internal static class Program
         ThemeChecks.Run();
         InputChecks.Run();
         Console.WriteLine("PASS: rapid hardware events, linked/independent/disabled sync, user edits, debounce cancellation");
+    }
+
+    private static void CheckFlyoutLayout()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary());
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
+        var vm = (MainViewModel)RuntimeHelpers.GetUninitializedObject(typeof(MainViewModel));
+        var settings = new AppSettings { IsMonitorsLinked = true, SyncWithNightLight = false };
+        Set(vm, "_settings", settings);
+        var monitors = new ObservableCollection<MonitorInfo>();
+        Set(vm, "<Monitors>k__BackingField", monitors);
+        monitors.Add(new MonitorInfo { Id = "single", FriendlyName = "Display 1" });
+        var window = new Lumina.TrayFlyoutWindow(vm, null!, () => { }) { ShowActivated = false, Opacity = 0 };
+        window.SetAnchorPoint(new System.Drawing.Point(100, (int)SystemParameters.WorkArea.Bottom - 1));
+        void Layout()
+        {
+            window.UpdateLayout();
+            app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Console.WriteLine($"Flyout height {window.ActualHeight:F1}, bottom {window.Top + window.ActualHeight:F1}, scroll range {window.FlyoutScroll.ScrollableHeight:F1}");
+        }
+        try
+        {
+            window.Show();
+            Layout();
+            double linked = window.ActualHeight;
+            double bottom = window.Top + linked;
+            settings.IsMonitorsLinked = false;
+            Call(vm, "OnPropertyChanged", nameof(MainViewModel.IsMonitorsLinked));
+            Layout();
+            Assert(window.ActualHeight > linked, "Unlinking did not expand the flyout");
+            Assert(Math.Abs(window.Top + window.ActualHeight - bottom) < 2, "Flyout lost its bottom anchor");
+            for (int i = 2; i <= 80; i++) monitors.Add(new MonitorInfo { Id = i.ToString(), FriendlyName = $"Display {i}" });
+            Layout();
+            Assert(window.ActualHeight <= window.MaxHeight + 1 && window.FlyoutScroll.ScrollableHeight > 0, "Flyout overflow was not scrollable");
+            var wheel = new System.Windows.Input.MouseWheelEventArgs(
+                System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, -120)
+            {
+                RoutedEvent = System.Windows.Input.Mouse.PreviewMouseWheelEvent
+            };
+            window.FlyoutScroll.RaiseEvent(wheel);
+            Assert(!wheel.Handled, "Brightness shortcut intercepted scrolling");
+            wheel.RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent;
+            window.FlyoutScroll.RaiseEvent(wheel);
+            Layout();
+            Assert(window.FlyoutScroll.VerticalOffset > 0, "Flyout did not scroll");
+            settings.IsMonitorsLinked = true;
+            Call(vm, "OnPropertyChanged", nameof(MainViewModel.IsMonitorsLinked));
+            Layout();
+            Assert(Math.Abs(window.ActualHeight - linked) < 2, "Relinking did not shrink the flyout");
+            Console.WriteLine("PASS: flyout expansion, anchoring, scrolling and collapse");
+        }
+        finally { window.Close(); }
     }
 
     private static void CheckKeyboardStartup()

@@ -28,6 +28,8 @@
             <DropShadowEffect BlurRadius="24" ShadowDepth="4" Direction="270" Opacity="0.4" Color="#000000" />
         </Border.Effect>
 
+        <ScrollViewer x:Name="FlyoutScroll" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
         <Grid Margin="16">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" /> <!-- 0: Header -->
@@ -225,13 +227,9 @@
             </Border>
 
             <!-- 5. Individual Monitors (Visible when unlinked) -->
-            <ScrollViewer Grid.Row="5"
-                          MaxHeight="260"
-                          VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled"
-                          Margin="0,4,0,0">
-                <ScrollViewer.Style>
-                    <Style TargetType="ScrollViewer">
+            <ItemsControl Grid.Row="5" ItemsSource="{Binding Monitors}" Margin="0,4,4,0">
+                <ItemsControl.Style>
+                    <Style TargetType="ItemsControl">
                         <Setter Property="Visibility" Value="Collapsed" />
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding IsMonitorsLinked}" Value="False">
@@ -239,8 +237,7 @@
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
-                </ScrollViewer.Style>
-                <ItemsControl ItemsSource="{Binding Monitors}" Margin="0,0,4,0">
+                </ItemsControl.Style>
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
@@ -406,7 +403,7 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-            </ScrollViewer>
         </Grid>
+        </ScrollViewer>
     </Border>
 </Window>
