@@ -11,6 +11,7 @@ namespace Lumina.Services
         public TimeSpan? Sunrise { get; set; }
         public TimeSpan? ScheduleStart { get; set; }
         public TimeSpan? ScheduleEnd { get; set; }
+        public bool UsesCustomHours { get; set; }
     }
 
     public class NightLightService : IDisposable
@@ -84,24 +85,18 @@ namespace Lumina.Services
 
             if (!info.IsSupported) return info;
 
+            bool scheduleEnabled = false;
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(SettingsKeyPath);
                 if (key?.GetValue("Data") is byte[] data)
                 {
-                    // Pattern for Schedule Start: CA-14-0E-HH-MM
-                    int idxStart = FindPattern(data, new byte[] { 0xCA, 0x14, 0x0E });
-                    if (idxStart >= 0 && idxStart + 4 < data.Length)
-                    {
-                        info.ScheduleStart = new TimeSpan(data[idxStart + 3], data[idxStart + 4], 0);
-                    }
+                    info.ScheduleStart = ReadTime(data, 0x14);
+                    info.ScheduleEnd = ReadTime(data, 0x1E);
 
-                    // Pattern for Schedule End: CA-1E-0E-HH-MM
-                    int idxEnd = FindPattern(data, new byte[] { 0xCA, 0x1E, 0x0E });
-                    if (idxEnd >= 0 && idxEnd + 4 < data.Length)
-                    {
-                        info.ScheduleEnd = new TimeSpan(data[idxEnd + 3], data[idxEnd + 4], 0);
-                    }
+                    // The settings body starts with 02-01 if the schedule is on, then C2-0A-00 for custom hours
+                    scheduleEnabled = FindPattern(data, new byte[] { 0x43, 0x42, 0x01, 0x00, 0x02, 0x01 }) >= 0;
+                    info.UsesCustomHours = FindPattern(data, new byte[] { 0x02, 0x01, 0xC2, 0x0A, 0x00 }) >= 0;
 
                     // Pattern for Sunset: CA-32-0E-HH-[2E]-MM
                     int idxSunset = FindPattern(data, new byte[] { 0xCA, 0x32, 0x0E });
@@ -137,11 +132,10 @@ namespace Lumina.Services
             try
             {
                 using var stateKey = Registry.CurrentUser.OpenSubKey(StateKeyPath);
-                if (stateKey?.GetValue("Data") is byte[] stateData && stateData.Length > 18)
+                if (stateKey?.GetValue("Data") is byte[] stateData)
                 {
-                    int idx = FindPattern(stateData, new byte[] { 0x2A, 0x2B, 0x0E });
-                    byte stateByte = (idx >= 0 && idx + 3 < stateData.Length) ? stateData[idx + 3] : stateData[18];
-                    stateByteActive = stateByte == 0x13 || stateByte == 0x14 || stateByte == 0x15;
+                    // The state body starts with 10-00 only while Night Light is on
+                    stateByteActive = FindPattern(stateData, new byte[] { 0x43, 0x42, 0x01, 0x00, 0x10, 0x00 }) >= 0;
                 }
             }
             catch { }
@@ -154,7 +148,7 @@ namespace Lumina.Services
 
             // 2. Schedule-based activation (Windows 11 schedule does not flip the manual state byte)
             var now = DateTime.Now.TimeOfDay;
-            if (info.ScheduleStart.HasValue && info.ScheduleEnd.HasValue && info.ScheduleStart.Value != info.ScheduleEnd.Value)
+            if (info.UsesCustomHours && info.ScheduleStart.HasValue && info.ScheduleEnd.HasValue)
             {
                 if (IsTimeBetween(now, info.ScheduleStart.Value, info.ScheduleEnd.Value))
                 {
@@ -162,7 +156,7 @@ namespace Lumina.Services
                     return info;
                 }
             }
-            else if (info.Sunset.HasValue && info.Sunrise.HasValue)
+            else if (scheduleEnabled && info.Sunset.HasValue && info.Sunrise.HasValue)
             {
                 if (IsTimeBetween(now, info.Sunset.Value, info.Sunrise.Value))
                 {
@@ -175,6 +169,18 @@ namespace Lumina.Services
             return info;
         }
 
+
+        // Times are stored as CA-<field>-[0E-HH]-[2E-MM]; a zero hour or minute is left out
+        private static TimeSpan? ReadTime(byte[] data, byte field)
+        {
+            int i = FindPattern(data, new byte[] { 0xCA, field });
+            if (i < 0 || i + 6 >= data.Length) return null;
+            i += 2;
+            int hour = 0, minute = 0;
+            if (data[i] == 0x0E) { hour = data[i + 1]; i += 2; }
+            if (data[i] == 0x2E) minute = data[i + 1];
+            return new TimeSpan(hour, minute, 0);
+        }
 
         private static int FindPattern(byte[] source, byte[] pattern)
         {

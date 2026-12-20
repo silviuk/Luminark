@@ -121,8 +121,8 @@ namespace Lumina.Services
                         else
                         {
                             // If Night Light is not currently active, fall back to whether it is actually daytime
-                            var dayStart = info.Sunrise ?? settings.DayTime;
-                            var nightStart = info.Sunset ?? settings.NightTime;
+                            var dayStart = (info.UsesCustomHours ? info.ScheduleEnd : info.Sunrise) ?? settings.DayTime;
+                            var nightStart = (info.UsesCustomHours ? info.ScheduleStart : info.Sunset) ?? settings.NightTime;
                             isDay = IsDaytime(now, dayStart, nightStart);
                         }
                     }
