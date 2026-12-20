@@ -45,7 +45,7 @@ internal static class Program
             }
             if (args.Contains("--flyout-layout"))
             {
-                CheckFlyoutLayout();
+                CheckFlyoutLayout(args.Contains("--dark"));
                 return;
             }
             if (args.Contains("--read-displays"))
@@ -170,6 +170,19 @@ internal static class Program
                 }
             }
         }
+        if (Environment.GetEnvironmentVariable("LUMINARK_STORE_OUTPUT") is string directory)
+        {
+            foreach (var (index, name) in new[] { (0, "dashboard"), (1, "automation"), (4, "displays") })
+            {
+                nav.SelectedIndex = index;
+                var frame = new Size(1040, 840);
+                nav.Measure(frame);
+                nav.Arrange(new Rect(frame));
+                nav.UpdateLayout();
+                app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                CaptureStoreView(directory, name, dark, nav, 1.25);
+            }
+        }
         nav.SelectedIndex = 0;
         var viewport = new Size(824, 580);
         nav.Measure(viewport);
@@ -206,6 +219,33 @@ internal static class Program
         Console.WriteLine($"PASS: dashboard, automation and five settings pages at two sizes, dark={dark}");
     }
 
+    private static void CaptureStoreView(string directory, string name, bool dark, FrameworkElement view, double scale)
+    {
+        const int width = 1440, height = 1152;
+        double w = view.ActualWidth * scale, h = view.ActualHeight * scale;
+        if (w > width || h > height) throw new InvalidOperationException("Store view exceeds the capture frame");
+        var visual = new System.Windows.Media.DrawingVisual();
+        using (var dc = visual.RenderOpen())
+        {
+            var color = dark ? System.Windows.Media.Color.FromRgb(20, 24, 35) : System.Windows.Media.Color.FromRgb(227, 233, 244);
+            dc.DrawRectangle(new System.Windows.Media.SolidColorBrush(color), null, new Rect(0, 0, width, height));
+            var brush = new System.Windows.Media.VisualBrush(view) { AutoLayoutContent = false };
+            if (name != "mini")
+            {
+                brush.ViewboxUnits = System.Windows.Media.BrushMappingMode.Absolute;
+                brush.Viewbox = new Rect(0, 0, view.ActualWidth, view.ActualHeight);
+            }
+            dc.DrawRectangle(brush, null,
+                new Rect(Math.Round((width - w) / 2), Math.Round((height - h) / 2), w, h));
+        }
+        var image = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        image.Render(visual);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+        using var output = System.IO.File.Create(System.IO.Path.Combine(directory, $"{name}-{(dark ? "dark" : "light")}.png"));
+        encoder.Save(output);
+    }
+
     private static void CheckPlacement()
     {
         var area = new System.Drawing.Rectangle(-2560, -200, 2560, 1400);
@@ -223,17 +263,20 @@ internal static class Program
         Console.WriteLine("PASS: tray click validation, all edges, auto-hide, overflow and 150% negative origin");
     }
 
-    private static void CheckFlyoutLayout()
+    private static void CheckFlyoutLayout(bool dark)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary());
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary
+        {
+            Theme = dark ? Wpf.Ui.Appearance.ApplicationTheme.Dark : Wpf.Ui.Appearance.ApplicationTheme.Light
+        });
         app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
         var vm = (MainViewModel)RuntimeHelpers.GetUninitializedObject(typeof(MainViewModel));
         var settings = new AppSettings { IsMonitorsLinked = true, SyncWithNightLight = false };
         Set(vm, "_settings", settings);
         var monitors = new ObservableCollection<MonitorInfo>();
         Set(vm, "<Monitors>k__BackingField", monitors);
-        using var theme = new ThemeService(() => false, () => false, _ => { }, () => { }, _ => { });
+        using var theme = new ThemeService(() => !dark, () => !dark, _ => { }, () => { }, _ => { });
         Set(vm, "_themeService", theme);
         Set(vm, "_masterBrightness", 52u);
         var display = new MonitorInfo
@@ -275,6 +318,12 @@ internal static class Program
             toggle.IsChecked = true;
             Layout();
             Assert(Math.Abs(window.ActualHeight - expanded) < 2, "Monitor controls did not return");
+            if (Environment.GetEnvironmentVariable("LUMINARK_STORE_OUTPUT") is string store)
+            {
+                window.FlyoutScroll.BeginAnimation(UIElement.OpacityProperty, null);
+                window.FlyoutScroll.RenderTransform = System.Windows.Media.Transform.Identity;
+                CaptureStoreView(store, "mini", dark, (FrameworkElement)window.Content, 2);
+            }
             if (Environment.GetEnvironmentVariable("LUMINARK_LAYOUT_OUTPUT") is string directory)
             {
                 window.FlyoutScroll.BeginAnimation(UIElement.OpacityProperty, null);

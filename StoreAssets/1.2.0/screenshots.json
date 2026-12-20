@@ -1,0 +1,46 @@
+{
+  "version": "1.2.0",
+  "language": "en-us",
+  "screenshots": [
+    {
+      "fileName": "luminark-1.2.0-dashboard-dark.png",
+      "description": "Adjust all monitors together or control brightness, speaker volume and video input for one display.",
+      "sha256": "812f5d49e7fda7155272a9f43c06e4577bed3d1d82781b575374ab8efce62199"
+    },
+    {
+      "fileName": "luminark-1.2.0-mini-light.png",
+      "description": "Unlink monitors in Quick Controls to adjust an individual display without opening the dashboard.",
+      "sha256": "8ed0fe3c1a62974740ed08f2a222ea98aed5d2436cb481e2bc06e8b7ef02b801"
+    },
+    {
+      "fileName": "luminark-1.2.0-automation-dark.png",
+      "description": "Follow Windows Night Light or choose a daily schedule for theme and brightness changes.",
+      "sha256": "6678ac4750c1b77e2d72f512b0cc446e514984c09e1f5fd6002106da3cdcdd22"
+    },
+    {
+      "fileName": "luminark-1.2.0-displays-light.png",
+      "description": "Configure brightness steps, compatible Logitech keyboards, laptop brightness keys and the input change delay.",
+      "sha256": "242ae13d8d81297e13d4703247089991d11a538207842f26ca8aa7939b5d6fe6"
+    },
+    {
+      "fileName": "luminark-1.2.0-dashboard-light.png",
+      "description": "Check the next theme change, use brightness presets and expand Configure inputs to rename ports.",
+      "sha256": "e2abb5928dcfb6bcda5c2e01b269ada2db94b71f62cdccf7bc551faf726dae87"
+    },
+    {
+      "fileName": "luminark-1.2.0-mini-dark.png",
+      "description": "Keep the master slider within reach while scrolling through independent monitor cards in the tray.",
+      "sha256": "87de3bca516034723c341e2e7ee94c2677d370c2afad9cbbf5e4dbf668ffcf31"
+    },
+    {
+      "fileName": "luminark-1.2.0-automation-light.png",
+      "description": "Choose daytime and nighttime brightness targets alongside your preferred theme schedule.",
+      "sha256": "7d7d304751719cff6ce417889769c86f7379358c5028782b12881585a33606e0"
+    },
+    {
+      "fileName": "luminark-1.2.0-displays-dark.png",
+      "description": "Choose how keyboard brightness controls work with your monitors and set a delay before switching inputs.",
+      "sha256": "01f70f182e348e7dda94cedbb2bff857b09de1ddef2be427ade8a53cbde33690"
+    }
+  ]
+}

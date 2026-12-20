@@ -43,12 +43,12 @@ dotnet publish Luminark.csproj -c Release -o publish
 
 Luminark includes a dedicated GitHub Action workflow (`.github/workflows/publish-store-and-winget.yml`) that can be manually dispatched to publish any release directly to the **Windows Store** and **WinGet**:
 
-### How to Trigger:
+### Publish a tested release
 1. Go to your repository on GitHub and click the **Actions** tab.
 2. Select the **"Publish to Microsoft Store and WinGet"** workflow on the left sidebar.
 3. Click **"Run workflow"**:
-   - **Release Tag**: Required exact tag (for example `v1.1.19`). Wait for Build and Release to finish before publishing.
-   - **Publish to WinGet**: Checkbox (default: disabled; explicit opt-in while the initial submission awaits moderation).
+   - **Release Tag**: Required exact tag (for example `v1.2.0`). Wait for Build and Release to finish before publishing.
+   - **Publish to WinGet**: Submit a version update to microsoft/winget-pkgs. Verify the resulting pull request separately.
    - **Publish to Windows Store**: Checkbox (default: disabled; explicit authorization is required).
 4. Click **"Run workflow"**.
 
@@ -76,7 +76,23 @@ Configure these under **Settings > Secrets and variables > Actions**:
 
 ## 📄 License
 
-Distributed under the [MIT License](LICENSE). Copyright © 2026 Silviu Vlasceanu.
+Distributed under the [MIT License](../LICENSE). Copyright © 2026 Silviu Vlasceanu.
+
+## Layout tests and Store screenshots
+
+After building the regression project, run these commands from the repository root in PowerShell. They exercise the WPF views with sample display data. The capture directory is optional.
+
+```powershell
+$env:LUMINARK_STORE_OUTPUT = (New-Item -ItemType Directory -Force "$env:TEMP/Luminark-Store").FullName
+foreach ($view in '--dashboard-layout', '--flyout-layout') {
+    foreach ($theme in '--light', '--dark') {
+        dotnet run --project Tests/BrightnessRegression -c Release --no-build -- $view $theme
+        if ($LASTEXITCODE) { throw "Layout check failed" }
+    }
+}
+```
+
+Review all eight images. Copy them into `StoreAssets/<version>/` with versioned names and update `screenshots.json` with the ordered captions and SHA256 hashes. Update the version checked in `Tools/Test-StorePublishing.ps1`. Match the app, installer and MSIX versions before tagging. A push of the stable tag starts Build and Release. Submit only after both release assets are available.
 
 ## Validation and signing
 
