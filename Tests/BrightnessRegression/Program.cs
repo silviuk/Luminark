@@ -99,6 +99,7 @@ internal static class Program
         }
         finally { countdown.CancelLockCountdown(); }
         Assert(!countdown.IsLockingCountdown, "Countdown did not cancel");
+        CheckPlacement();
         CheckHardwareBurst(linked: true);
         CheckHardwareBurst(linked: false);
         CheckHardwareBurst(linked: true, enabled: false);
@@ -107,6 +108,23 @@ internal static class Program
         ThemeChecks.Run();
         InputChecks.Run();
         Console.WriteLine("PASS: rapid hardware events, linked/independent/disabled sync, user edits, debounce cancellation");
+    }
+
+    private static void CheckPlacement()
+    {
+        var area = new System.Drawing.Rectangle(-2560, -200, 2560, 1400);
+        var icon = new System.Drawing.Rectangle(-210, 1200, 32, 32);
+        Assert(TrayPlacement.Matches(icon, new(-200, 1210)) && !TrayPlacement.Matches(icon, new(1800, 1020)),
+            "Shell icon must match the click");
+        var size = new System.Drawing.Size(540, 750);
+        var bottom = TrayPlacement.Place(area, icon, size, 1.5);
+        Assert(bottom.Y == 438 && bottom.X == -552, "Negative-origin 150% display");
+        Assert(TrayPlacement.Place(area, new(-900, -245, 40, 40), size, 1.5).Y == -188, "Top taskbar");
+        Assert(TrayPlacement.Place(area, new(0, 400, 40, 40), size, 1.5).X == -552, "Right taskbar");
+        Assert(TrayPlacement.Place(area, new(-2600, 400, 40, 40), size, 1.5).X == -2548, "Left taskbar");
+        Assert(TrayPlacement.Place(area, new(-900, 1180, 1, 1), size, 1.5).Y == 418, "Auto-hide click");
+        Assert(TrayPlacement.Place(area, new(-900, 1000, 32, 32), size, 1.5).Y == 238, "Overflow panel");
+        Console.WriteLine("PASS: tray click validation, all edges, auto-hide, overflow and 150% negative origin");
     }
 
     private static void CheckFlyoutLayout()

@@ -358,9 +358,15 @@ namespace Lumina
             }
         }
 
+        private static readonly int TaskbarCreated = NativeMethods.RegisterWindowMessage("TaskbarCreated");
+
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == App.WM_SHOWLUMINARK)
+            if (msg == TaskbarCreated && TaskbarCreated != 0)
+            {
+                Dispatcher.BeginInvoke(() => _flyoutWindow?.RefreshTrayAnchor());
+            }
+            else if (msg == App.WM_SHOWLUMINARK)
             {
                 App.Log("[MainWindow] Received WM_SHOWLUMINARK broadcast! Bringing window to foreground.");
                 ShowAndActivate();
@@ -392,6 +398,7 @@ namespace Lumina
             else if (msg == 0x007E) // WM_DISPLAYCHANGE
             {
                 App.Log("[MainWindow] WM_DISPLAYCHANGE received");
+                Dispatcher.BeginInvoke(() => _flyoutWindow?.RefreshTrayAnchor());
                 _viewModel.ScheduleDisplaySettingsRefresh(isDisplayEvent: true);
             }
             else if (msg == NativeMethods.WM_DEVICECHANGE)
