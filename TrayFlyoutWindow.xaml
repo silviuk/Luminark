@@ -125,6 +125,7 @@
                 <ui:Button Grid.Column="0"
                            Appearance="Secondary"
                            Click="OnToggleLinkMonitorsClicked"
+                           ToolTip="Link or unlink display brightness"
                            HorizontalAlignment="Stretch"
                            Padding="6,8">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
@@ -249,7 +250,7 @@
                                 Margin="0,0,0,6"
                                 Opacity="{Binding CardOpacity}">
                             <StackPanel>
-                                <ToggleButton x:Name="ExpandCard" IsChecked="True" MinHeight="28"
+                                <ToggleButton x:Name="ExpandCard" IsChecked="True" MinHeight="28" HorizontalAlignment="Stretch"
                                               AutomationProperties.Name="{Binding DisplayName}"
                                               ToolTip="Show or hide display controls">
                                     <ToggleButton.Template>
@@ -264,7 +265,7 @@
                                                 <ui:SymbolIcon Symbol="Desktop24" FontSize="15" Margin="0,0,8,0"/>
                                                 <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontWeight="SemiBold"
                                                            FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                                <TextBlock Grid.Column="2" x:Name="Level" Text="{Binding BrightnessPercentageText}"
+                                                <TextBlock Grid.Column="2" x:Name="Level" Margin="8,0,0,0" Text="{Binding BrightnessPercentageText}"
                                                            FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
                                                            Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"/>
                                                 <TextBlock Grid.Column="3" x:Name="Arrow" FontFamily="Segoe Fluent Icons"

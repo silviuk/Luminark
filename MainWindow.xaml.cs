@@ -34,7 +34,9 @@ namespace Lumina
         public List<int> HoursList { get; } = Enumerable.Range(0, 24).ToList();
         public List<int> MinutesList { get; } = Enumerable.Range(0, 60).ToList();
 
-        public MainWindow(MainViewModel viewModel)
+        public MainWindow(MainViewModel viewModel) : this(viewModel, true) { }
+
+        internal MainWindow(MainViewModel viewModel, bool initializeTray)
         {
             App.Log("[MainWindow] Constructor started");
             _viewModel = viewModel;
@@ -76,7 +78,16 @@ namespace Lumina
                 }
             };
 
+            if (!initializeTray) return;
             InitTrayIcon();
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Escape && _viewModel.HasActiveInputSwitch)
+                {
+                    _viewModel.CancelAllInputSwitches();
+                    e.Handled = true;
+                }
+            };
 
             Loaded += (s, e) =>
             {
@@ -492,6 +503,16 @@ namespace Lumina
                 base.OnClosing(e);
                 System.Windows.Application.Current.Shutdown();
             }
+        }
+
+        private void OnMonitorMute(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { Tag: Models.MonitorInfo monitor }) monitor.ToggleMute();
+        }
+
+        private void OnCancelSwitch(object sender, RoutedEventArgs e)
+        {
+            if (sender is FrameworkElement { Tag: Models.MonitorInfo monitor }) monitor.CancelInputSwitch();
         }
 
         private void OnThemeSwitchClicked(object sender, RoutedEventArgs e)

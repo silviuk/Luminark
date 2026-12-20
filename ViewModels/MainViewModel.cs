@@ -409,10 +409,6 @@ namespace Lumina.ViewModels
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 RefreshNightLightInfo();
-                OnPropertyChanged(nameof(NightLightStatusText));
-                OnPropertyChanged(nameof(SunsetText));
-                OnPropertyChanged(nameof(SunriseText));
-                OnPropertyChanged(nameof(AutomationModeText));
             });
         }
 
@@ -423,6 +419,7 @@ namespace Lumina.ViewModels
             {
                 if (Volatile.Read(ref _disposed) != 0) return;
                 UpdateThemeProperties();
+                OnPropertyChanged(nameof(NextToggleStatusText));
                 if (_settings.AutoBrightnessEnabled)
                 {
                     uint target = isDay ? _settings.DayBrightness : _settings.NightBrightness;
@@ -487,7 +484,7 @@ namespace Lumina.ViewModels
                 if (totalCount == 0) return "No compatible displays detected";
                 if (activeCount == totalCount)
                 {
-                    return totalCount == 1 ? "1 Display connected" : $"{totalCount} Displays connected";
+                    return totalCount == 1 ? "1 display connected" : $"{totalCount} displays connected";
                 }
                 return $"{activeCount} Active Display{(activeCount == 1 ? "" : "s")} ({totalCount} total)";
             }
@@ -1306,13 +1303,15 @@ namespace Lumina.ViewModels
             }
         }
 
+        public bool HasSolarTimes => _nightLightInfo.Sunset.HasValue && _nightLightInfo.Sunrise.HasValue;
+
         public string SunsetText => _nightLightInfo.Sunset.HasValue
             ? $"{_nightLightInfo.Sunset.Value.Hours:D2}:{_nightLightInfo.Sunset.Value.Minutes:D2}"
-            : "19:46";
+            : "—";
 
         public string SunriseText => _nightLightInfo.Sunrise.HasValue
             ? $"{_nightLightInfo.Sunrise.Value.Hours:D2}:{_nightLightInfo.Sunrise.Value.Minutes:D2}"
-            : "06:46";
+            : "—";
 
         public void RefreshNightLightInfo()
         {
@@ -1321,6 +1320,8 @@ namespace Lumina.ViewModels
             OnPropertyChanged(nameof(NightLightStatusText));
             OnPropertyChanged(nameof(SunsetText));
             OnPropertyChanged(nameof(SunriseText));
+            OnPropertyChanged(nameof(HasSolarTimes));
+            OnPropertyChanged(nameof(NextToggleStatusText));
         }
 
         public void ImportSunsetSunriseTimes()
@@ -1355,7 +1356,7 @@ namespace Lumina.ViewModels
             }
         }
 
-        public string LinkMonitorsButtonText => IsMonitorsLinked ? "Monitors Linked" : "Monitors Independent";
+        public string LinkMonitorsButtonText => IsMonitorsLinked ? "Linked" : "Independent";
         public string LinkMonitorsIcon => IsMonitorsLinked ? "\uE71B" : "\uE785"; // Link / Unlink icon
 
         public void ToggleMonitorsLinked()
@@ -1365,7 +1366,7 @@ namespace Lumina.ViewModels
 
         public record LockDelayOption(string DisplayName, int Seconds);
 
-        public IReadOnlyList<LockDelayOption> LockDelayOptions { get; } = new List<LockDelayOption>
+        public static IReadOnlyList<LockDelayOption> LockDelayOptions { get; } = new List<LockDelayOption>
         {
             new("Instant (No delay)", 0),
             new("1 second", 1),
@@ -1393,7 +1394,7 @@ namespace Lumina.ViewModels
 
         public record InputDelayOption(string DisplayName, int Seconds);
 
-        public IReadOnlyList<InputDelayOption> InputDelayOptions { get; } = new List<InputDelayOption>
+        public static IReadOnlyList<InputDelayOption> InputDelayOptions { get; } = new List<InputDelayOption>
         {
             new("Instant (No delay)", 0),
             new("1 second", 1),
@@ -1417,7 +1418,7 @@ namespace Lumina.ViewModels
 
         public record SleepDurationOption(string DisplayName, int Minutes);
 
-        public IReadOnlyList<SleepDurationOption> SleepDurationOptions { get; } = new List<SleepDurationOption>
+        public static IReadOnlyList<SleepDurationOption> SleepDurationOptions { get; } = new List<SleepDurationOption>
         {
             new("30 min", 30),
             new("1h", 60),
@@ -1447,7 +1448,7 @@ namespace Lumina.ViewModels
 
         public record TrayDoubleClickOption(string DisplayName, int Value);
 
-        public IReadOnlyList<TrayDoubleClickOption> TrayDoubleClickOptions { get; } = new List<TrayDoubleClickOption>
+        public static IReadOnlyList<TrayDoubleClickOption> TrayDoubleClickOptions { get; } = new List<TrayDoubleClickOption>
         {
             new("Toggle Dark / Light Mode", 0),
             new("Open Main Window", 1)
@@ -2142,7 +2143,7 @@ namespace Lumina.ViewModels
                 {
                     return "Active Daily Schedule";
                 }
-                return "Manual Control";
+                return _settings.AutoBrightnessEnabled ? "Scheduled brightness" : "Manual control";
             }
         }
 
@@ -2199,7 +2200,14 @@ namespace Lumina.ViewModels
                         : $"Next: Light Mode at {_settings.DayTime.Hours:D2}:{_settings.DayTime.Minutes:D2}";
                 }
 
-                return "Manual control (No schedule active)";
+                if (_settings.AutoBrightnessEnabled)
+                {
+                    bool day = ScheduleService.IsDaytime(now, _settings.DayTime, _settings.NightTime);
+                    var time = day ? _settings.NightTime : _settings.DayTime;
+                    uint level = day ? _settings.NightBrightness : _settings.DayBrightness;
+                    return $"Brightness changes to {level}% at {time:hh\\:mm}";
+                }
+                return "No scheduled changes";
             }
         }
 
@@ -2398,6 +2406,15 @@ namespace Lumina.ViewModels
         protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+            if (propertyName is nameof(SyncWithNightLight) or nameof(NightLightSyncMode) or
+                nameof(AutoThemeEnabled) or nameof(AutoBrightnessEnabled))
+            {
+                OnPropertyChanged(nameof(AutomationModeText));
+                OnPropertyChanged(nameof(AutomationModeIcon));
+                OnPropertyChanged(nameof(NextToggleStatusText));
+            }
+            else if (propertyName is nameof(DayTimeDisplay) or nameof(NightTimeDisplay))
+                OnPropertyChanged(nameof(NextToggleStatusText));
         }
 
         public void Dispose()

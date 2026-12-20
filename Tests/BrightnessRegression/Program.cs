@@ -38,6 +38,11 @@ internal static class Program
                 Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
                 return;
             }
+            if (args.Contains("--dashboard-layout"))
+            {
+                CheckDashboard(args.Contains("--dark"));
+                return;
+            }
             if (args.Contains("--flyout-layout"))
             {
                 CheckFlyoutLayout();
@@ -110,6 +115,97 @@ internal static class Program
         Console.WriteLine("PASS: rapid hardware events, linked/independent/disabled sync, user edits, debounce cancellation");
     }
 
+    private static void CheckDashboard(bool dark)
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ThemesDictionary
+        {
+            Theme = dark ? Wpf.Ui.Appearance.ApplicationTheme.Dark : Wpf.Ui.Appearance.ApplicationTheme.Light
+        });
+        app.Resources.MergedDictionaries.Add(new Wpf.Ui.Markup.ControlsDictionary());
+        using var theme = new ThemeService(() => !dark, () => !dark, _ => { }, () => { }, _ => { });
+        using var night = new NightLightService(false);
+        var vm = (MainViewModel)RuntimeHelpers.GetUninitializedObject(typeof(MainViewModel));
+        Set(vm, "_settings", new AppSettings { SyncWithNightLight = false });
+        Set(vm, "_themeService", theme);
+        Set(vm, "_nightLightService", night);
+        Set(vm, "_nightLightInfo", new NightLightScheduleInfo());
+        Set(vm, "_masterBrightness", 52u);
+        var display = new MonitorInfo
+        {
+            FriendlyName = "LG Ultra HD", Id = "lg", CurrentBrightness = 52,
+            SupportsAudioVolume = true, CurrentVolume = 30, SupportsInputSelect = true
+        };
+        display.AllInputOptions.Add(new MonitorInputOption { DefaultName = "USB-C", Code = 27 });
+        display.AllInputOptions.Add(new MonitorInputOption { DefaultName = "HDMI", Code = 17 });
+        display.ActiveInputCode = 27;
+        display.UpdateVisibleInputOptions();
+        Set(vm, "<Monitors>k__BackingField", new ObservableCollection<MonitorInfo> { display });
+        var window = new Lumina.MainWindow(vm, initializeTray: false);
+        var nav = window.Navigation;
+        Assert(nav.Items.Count == 7, "Missing navigation destination");
+        foreach (var size in new[] { new Size(1024, 740), new Size(824, 580) })
+        {
+            for (int i = 0; i < nav.Items.Count; i++)
+            {
+                nav.SelectedIndex = i;
+                nav.Measure(size);
+                nav.Arrange(new Rect(size));
+                nav.UpdateLayout();
+                app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                var page = (System.Windows.Controls.ScrollViewer)nav.SelectedContent;
+                Assert(page.ActualWidth > 500 && page.ExtentHeight > 0, $"Page {i} did not render");
+                if (i == 0) Assert(window.DashboardCards.ItemContainerGenerator.ContainerFromIndex(0) != null,
+                    "Monitor card failed to render");
+                var output = Environment.GetEnvironmentVariable("LUMINARK_LAYOUT_OUTPUT");
+                if (!string.IsNullOrEmpty(output))
+                {
+                    var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)size.Width, (int)size.Height,
+                        96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                    image.Render(nav);
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+                    using var file = System.IO.File.Create(System.IO.Path.Combine(output, $"page-{dark}-{size.Width}-{i}.png"));
+                    encoder.Save(file);
+                }
+            }
+        }
+        nav.SelectedIndex = 0;
+        var viewport = new Size(824, 580);
+        nav.Measure(viewport);
+        nav.Arrange(new Rect(viewport));
+        nav.UpdateLayout();
+        var cards = window.DashboardCards;
+        var card = (System.Windows.Controls.ContentPresenter)cards.ItemContainerGenerator.ContainerFromIndex(0);
+        T Find<T>(string name) => (T)cards.ItemTemplate.FindName(name, card);
+        var details = Find<System.Windows.Controls.Expander>("InputDetails");
+        Assert(!details.IsExpanded, "Advanced input settings opened by default");
+        details.IsExpanded = true;
+        app.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+        nav.Measure(viewport);
+        nav.Arrange(new Rect(viewport));
+        nav.UpdateLayout();
+        Console.WriteLine($"Input editor {details.ActualWidth} x {details.ActualHeight} expanded {details.IsExpanded}, content {((FrameworkElement)details.Content).ActualWidth}");
+        Assert(((FrameworkElement)details.Content).ActualWidth > 200, "Input editor failed to expand");
+        var selector = Find<System.Windows.Controls.ComboBox>("InputSelector");
+        Assert(selector.SelectedValue is uint code && code == 27, "Active input missing");
+        uint? requested = null;
+        display.OnInputSelectionRequested = (_, target) => requested = target;
+        selector.SelectedIndex = 1;
+        Assert(requested == 17, "Input selection did not reach the monitor");
+        var audio = new List<(uint, bool)>();
+        display.OnVolumeChanged = (_, level, muted) => audio.Add((level, muted));
+        Find<System.Windows.Controls.Slider>("VolumeSlider").Value = 40;
+        var mute = Find<System.Windows.Controls.Button>("MuteDisplay");
+        for (int i = 0; i < 2; i++) mute.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        Assert(audio.SequenceEqual(new[] { (40u, false), (0u, true), (40u, false) }), "Volume or mute round trip failed");
+        var changes = new List<string?>();
+        vm.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        Call(vm, "OnPropertyChanged", nameof(MainViewModel.DayTimeDisplay));
+        Assert(changes.Contains(nameof(MainViewModel.NextToggleStatusText)), "Schedule summary did not refresh");
+        Console.WriteLine($"PASS: dashboard, automation and five settings pages at two sizes, dark={dark}");
+    }
+
     private static void CheckPlacement()
     {
         var area = new System.Drawing.Rectangle(-2560, -200, 2560, 1400);
@@ -137,7 +233,18 @@ internal static class Program
         Set(vm, "_settings", settings);
         var monitors = new ObservableCollection<MonitorInfo>();
         Set(vm, "<Monitors>k__BackingField", monitors);
-        monitors.Add(new MonitorInfo { Id = "single", FriendlyName = "Display 1" });
+        using var theme = new ThemeService(() => false, () => false, _ => { }, () => { }, _ => { });
+        Set(vm, "_themeService", theme);
+        Set(vm, "_masterBrightness", 52u);
+        var display = new MonitorInfo
+        {
+            Id = "single", FriendlyName = "LG Ultra HD", CurrentBrightness = 52,
+            SupportsAudioVolume = true, CurrentVolume = 30, SupportsInputSelect = true
+        };
+        display.AllInputOptions.Add(new MonitorInputOption { DefaultName = "USB-C", Code = 27 });
+        display.ActiveInputCode = 27;
+        display.UpdateVisibleInputOptions();
+        monitors.Add(display);
         var window = new Lumina.TrayFlyoutWindow(vm, null!, () => { }) { ShowActivated = false, Opacity = 0 };
         window.SetAnchorPoint(new System.Drawing.Point(100, (int)SystemParameters.WorkArea.Bottom - 1));
         void Layout()
@@ -154,11 +261,13 @@ internal static class Program
             double bottom = window.Top + linked;
             settings.IsMonitorsLinked = false;
             Call(vm, "OnPropertyChanged", nameof(MainViewModel.IsMonitorsLinked));
+            Call(vm, "OnPropertyChanged", nameof(MainViewModel.LinkMonitorsButtonText));
             Layout();
             Assert(window.ActualHeight > linked, "Unlinking did not expand the flyout");
             Assert(Math.Abs(window.Top + window.ActualHeight - bottom) < 2, "Flyout lost its bottom anchor");
             var card = (System.Windows.Controls.ContentPresenter)window.MonitorCards.ItemContainerGenerator.ContainerFromIndex(0);
             var toggle = (System.Windows.Controls.Primitives.ToggleButton)window.MonitorCards.ItemTemplate.FindName("ExpandCard", card);
+            Assert(toggle.ActualWidth > 230, "Card header did not fill available width");
             double expanded = window.ActualHeight;
             toggle.IsChecked = false;
             Layout();
@@ -166,6 +275,18 @@ internal static class Program
             toggle.IsChecked = true;
             Layout();
             Assert(Math.Abs(window.ActualHeight - expanded) < 2, "Monitor controls did not return");
+            if (Environment.GetEnvironmentVariable("LUMINARK_LAYOUT_OUTPUT") is string directory)
+            {
+                window.FlyoutScroll.BeginAnimation(UIElement.OpacityProperty, null);
+                window.FlyoutScroll.RenderTransform = System.Windows.Media.Transform.Identity;
+                var image = new System.Windows.Media.Imaging.RenderTargetBitmap((int)window.Width,
+                    (int)Math.Ceiling(window.ActualHeight), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                image.Render((UIElement)window.Content);
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+                using var file = System.IO.File.Create(System.IO.Path.Combine(directory, "quick-controls.png"));
+                encoder.Save(file);
+            }
             for (int i = 2; i <= 80; i++) monitors.Add(new MonitorInfo { Id = i.ToString(), FriendlyName = $"Display {i}" });
             Layout();
             Assert(window.ActualHeight <= window.MaxHeight + 1 && window.FlyoutScroll.ScrollableHeight > 0, "Flyout overflow was not scrollable");

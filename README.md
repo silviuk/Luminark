@@ -28,9 +28,11 @@ Adjust your monitor brightness and switch between light and dark mode from the W
 
 1. Download the latest Windows installer from GitHub Releases and launch Luminark.
 2. Click the tray icon and check that your screens appear. You may need to turn on DDC/CI in your monitor’s own menu.
-3. Double-click the icon to open the main window. Luminark follows Windows Night Light by default. Choose a custom schedule under **Schedule & Automation**.
+3. Double-click the icon to open the main window. Luminark follows Windows Night Light by default. Choose a custom schedule under **Automation**.
 
-New installations start in the tray at sign-in. Closing the main window keeps Luminark in the tray. Change these defaults under **Settings**, where you can also set **Lock & Screen Off** to run instantly or after 1, 3, 5, or 10 seconds. The default delay is 3 seconds.
+New installations start in the tray at sign-in. Closing the main window keeps Luminark in the tray. Change startup and tray behavior under **General**. Under **Power**, set **Lock & Screen Off** to run instantly or after 1, 3, 5, or 10 seconds. The default delay is 3 seconds.
+
+For individual brightness controls, click **Linked** in Quick Controls. Expand a display to adjust its settings. The monitor list scrolls independently while the master slider stays in place. On the dashboard, expand **Configure inputs** to rename ports or choose which ones appear in Quick Controls.
 
 ### Tray shortcuts
 

@@ -231,7 +231,9 @@ namespace Lumina.Models
             {
                 IsMuted = false;
                 uint restoreVol = _savedVolumeBeforeMute > 0 ? _savedVolumeBeforeMute : 30;
-                CurrentVolume = restoreVol;
+                // Hardware mute leaves the slider at its previous level.
+                if (CurrentVolume == restoreVol) OnVolumeChanged?.Invoke(this, restoreVol, false);
+                else CurrentVolume = restoreVol;
             }
             else
             {
