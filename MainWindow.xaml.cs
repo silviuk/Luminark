@@ -13,7 +13,7 @@ namespace Lumina
 {
     public partial class MainWindow : Window
     {
-        private readonly BluetoothKeys _keyboard;
+        private readonly LogitechKeys _keyboard;
         private readonly MainViewModel _viewModel;
         private System.Windows.Forms.NotifyIcon? _notifyIcon;
         private TrayFlyoutWindow? _flyoutWindow;
@@ -40,7 +40,7 @@ namespace Lumina
             App.Log("[MainWindow] Constructor started");
             _viewModel = viewModel;
             DataContext = _viewModel;
-            _keyboard = new BluetoothKeys(Dispatcher, viewModel.StepMasterBrightness);
+            _keyboard = new LogitechKeys(Dispatcher, viewModel.StepMasterBrightness);
             _keyboard.Enable(viewModel.LogitechKeysEnabled);
 
             App.Log("[MainWindow] Calling InitializeComponent");

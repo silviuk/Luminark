@@ -4,7 +4,7 @@ using System.Windows.Threading;
 namespace Lumina.Services;
 
 // One worker owns all I/O for a keyboard, including releasing controls on exit.
-internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : IDisposable
+internal sealed class LogitechKeys(Dispatcher dispatcher, Action<bool> step) : IDisposable
 {
     private CancellationTokenSource? lifetime;
     private Task worker = Task.CompletedTask;
@@ -27,24 +27,24 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
         worker = Task.Run(async () =>
         {
             await previous;
-            var sessions = new Dictionary<string, (CancellationTokenSource Stop, Task Work)>();
+            var sessions = new Dictionary<LogitechDevices.Keyboard, (CancellationTokenSource Stop, Task Work)>();
             try
             {
                 while (!token.IsCancellationRequested)
                 {
-                    var paths = LogitechDevices.Discover().ToHashSet();
-                    foreach (var (path, session) in sessions.ToArray())
+                    var keyboards = await LogitechDevices.Discover(token);
+                    foreach (var (keyboard, session) in sessions.ToArray())
                     {
-                        if (paths.Contains(path) && !session.Work.IsCompleted) continue;
+                        if (keyboards.Contains(keyboard) && !session.Work.IsCompleted) continue;
                         session.Stop.Cancel();
                         await session.Work;
                         session.Stop.Dispose();
-                        sessions.Remove(path);
+                        sessions.Remove(keyboard);
                     }
-                    foreach (string path in paths.Except(sessions.Keys).ToArray())
+                    foreach (var keyboard in keyboards.Except(sessions.Keys).ToArray())
                     {
                         var deviceStop = CancellationTokenSource.CreateLinkedTokenSource(token);
-                        sessions.Add(path, (deviceStop, RunDevice(path, deviceStop.Token)));
+                        sessions.Add(keyboard, (deviceStop, RunDevice(keyboard, deviceStop.Token)));
                     }
                     await Task.Delay(TimeSpan.FromSeconds(4), token);
                 }
@@ -63,15 +63,15 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
         });
     }
 
-    private async Task RunDevice(string path, CancellationToken token)
+    private async Task RunDevice(LogitechDevices.Keyboard keyboard, CancellationToken token)
     {
         try
         {
-            using var stream = LogitechDevices.Connect(path);
+            using var stream = LogitechDevices.Connect(keyboard.Path);
             await Listen(stream, up => dispatcher.BeginInvoke(() =>
             {
                 if (!token.IsCancellationRequested) step(up);
-            }), token);
+            }), token, keyboard.Address);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) { App.Log($"Logitech keyboard unavailable: {ex.Message}"); }
@@ -88,7 +88,7 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
     private const byte Down = 0xc7, Up = 0xc8;
     private const int ReportSize = 20;
 
-    internal static async Task Listen(Stream device, Action<bool> step, CancellationToken stop)
+    internal static async Task Listen(Stream device, Action<bool> step, CancellationToken stop, byte address = 0xff, Action<string>? probe = null)
     {
         byte feature = 0;
         int direction = 0;
@@ -106,7 +106,7 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
             byte command = (byte)((function << 4) | sequence);
             var request = new byte[ReportSize];
             request[0] = 0x11;
-            request[1] = 0xff;
+            request[1] = address;
             request[2] = index;
             request[3] = command;
             request[4] = first;
@@ -119,7 +119,7 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
                 while (true)
                 {
                     await device.ReadExactlyAsync(buffer, timeout.Token);
-                    if (buffer[0] != 0x11 || buffer[1] != 0xff) continue;
+                    if (buffer[0] != 0x11 || buffer[1] != address) continue;
                     if (buffer[2] == 0xff && buffer[3] == index && buffer[4] == command)
                         throw new IOException("HID++ command rejected");
                     if (buffer[2] != index || buffer[3] != command) continue;
@@ -137,13 +137,16 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
         {
             // Look up REPROG_CONTROLS_V4 and leave other applications' diversions alone.
             feature = await Command(0, 0, 0x1b, 4, 0, stop);
+            probe?.Invoke($"REPROG_CONTROLS_V4 index {feature}");
             if (feature == 0) return;
             foreach (byte key in new[] { Down, Up })
             {
                 byte current = await Command(feature, 2, 0, key, 0, stop);
+                probe?.Invoke($"Brightness control {key:X2}, flags {current:X2}");
                 // Temporary and persistent diversions both belong to the existing owner.
                 if ((current & 0x05) != 0) return;
             }
+            if (probe != null) return;
             foreach (byte key in new[] { Down, Up })
             {
                 stop.ThrowIfCancellationRequested();
@@ -160,14 +163,13 @@ internal sealed class BluetoothKeys(Dispatcher dispatcher, Action<bool> step) : 
                 {
                     int delay = (int)Math.Clamp(repeatAt - Environment.TickCount64, 0, 400);
                     if (await Task.WhenAny(read, Task.Delay(delay, stop)) == read) break;
-                    stop.ThrowIfCancellationRequested();
-                    if (read.IsCompleted) break;
+                    if (stop.IsCancellationRequested || read.IsCompleted) break;
                     step(direction > 0);
                     repeats++;
                     repeatAt = Environment.TickCount64 + 90;
                 }
                 await read;
-                if (buffer[0] != 0x11 || buffer[1] != 0xff || buffer[2] != feature || buffer[3] != 0) continue;
+                if (buffer[0] != 0x11 || buffer[1] != address || buffer[2] != feature || buffer[3] != 0) continue;
                 int next = 0;
                 for (int i = 4; i < 12; i += 2)
                 {

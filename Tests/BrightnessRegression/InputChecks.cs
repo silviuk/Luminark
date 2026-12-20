@@ -6,8 +6,9 @@ internal static class InputChecks
     internal static void Run()
     {
         CheckNightLight();
+        CheckReceiver().GetAwaiter().GetResult();
         CheckKeyboard().GetAwaiter().GetResult();
-        Console.WriteLine("PASS: Night Light records, schedule fallback, Bluetooth key handling and release");
+        Console.WriteLine("PASS: Night Light records, schedule fallback, Bluetooth, Unifying and Bolt routing and release");
     }
 
     private static void Require(bool condition, string message)
@@ -45,25 +46,67 @@ internal static class InputChecks
             Require(!NightLightService.Decode(manualOn[..i], null, atStart).IsActive, "Partial state");
     }
 
+    private static async Task CheckReceiver()
+    {
+        const string prefix = @"\\?\HID#VID_046D&PID_C52B&MI_02&";
+        string first = LogitechDevices.ReceiverId(prefix + "Col01#9&ABC&0&0000#{guid}");
+        Require(first == LogitechDevices.ReceiverId(prefix + "Col02#9&ABC&0&0001#{guid}"), "HID collection matching");
+        Require(first != LogitechDevices.ReceiverId(prefix + "Col02#9&DEF&0&0001#{guid}"), "Mixed receiver paths");
+        Require(LogitechDevices.Identify(0x46d, 0xc52b, 0xff00, 4) == null, "Wrong HID collection");
+        Require(LogitechDevices.Identify(0x46d, 0xb35b, 0xff43, 0x202) == LogitechDevices.Transport.Bluetooth,
+            "Direct Bluetooth detection");
+
+        foreach (ushort product in new ushort[] { 0xc52b, 0xc532, 0xc548 })
+        {
+            bool bolt = product == 0xc548;
+            var kind = bolt ? LogitechDevices.Transport.Bolt : LogitechDevices.Transport.Unifying;
+            Require(LogitechDevices.Identify(0x46d, product, 0xff00, 2) == kind, "Receiver detection");
+            foreach (byte type in new byte[] { 1, 2 })
+            {
+                byte register = bolt ? (byte)0x56 : (byte)0x25;
+                var response = new byte[20];
+                byte[] header = [0x11, 0xff, 0x83, 0xb5, register];
+                header.CopyTo(response, 0);
+                response[bolt ? 5 : 11] = type;
+                using var input = new MemoryStream(response);
+                using var output = new MemoryStream();
+                bool keyboard = await LogitechDevices.IsKeyboard(input, output, kind, 6, default);
+                Require(keyboard == (type == 1), "Mouse mistaken for keyboard");
+                Require(output.ToArray().SequenceEqual(new byte[] { 0x10, 0xff, 0x83, 0xb5, register, 0, 0 }),
+                    "Wrong receiver pairing query");
+            }
+        }
+    }
+
     private static async Task CheckKeyboard()
     {
         var steps = new List<bool>();
         using var keyboard = new KeyboardStream();
-        try { await BluetoothKeys.Listen(keyboard, steps.Add, default); }
+        try { await LogitechKeys.Listen(keyboard, steps.Add, default); }
         catch (EndOfStreamException) { }
         Require(steps.SequenceEqual(new[] { false, true, true }), "Duplicate, release or successive reports");
         Require(keyboard.Claims.SequenceEqual(new[] { 199, 200, -199, -200 }), "Disconnect cleanup");
 
+        foreach (byte slot in new byte[] { 1, 6 })
+        {
+            steps.Clear();
+            using var receiver = new KeyboardStream { Address = slot };
+            try { await LogitechKeys.Listen(receiver, steps.Add, default, slot); }
+            catch (EndOfStreamException) { }
+            Require(steps.SequenceEqual(new[] { false, true, true }), "Accepted another slot's input");
+            Require(receiver.Claims.SequenceEqual(new[] { 199, 200, -199, -200 }), "Receiver cleanup");
+        }
+
         foreach (byte flag in new byte[] { 1, 4 })
         {
             using var busy = new KeyboardStream { ExistingFlags = flag };
-            await BluetoothKeys.Listen(busy, steps.Add, default);
+            await LogitechKeys.Listen(busy, steps.Add, default);
             Require(busy.Claims.Count == 0, "Overwrote another application's control");
         }
 
         using var stop = new CancellationTokenSource();
         using var interrupted = new KeyboardStream { StopOnClaim = stop };
-        try { await BluetoothKeys.Listen(interrupted, steps.Add, stop.Token); }
+        try { await LogitechKeys.Listen(interrupted, steps.Add, stop.Token); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         Require(interrupted.Claims.SequenceEqual(new[] { 199, -199 }), "Interrupted setup cleanup");
     }
@@ -71,6 +114,7 @@ internal static class InputChecks
     private sealed class KeyboardStream : MemoryStream
     {
         internal readonly List<int> Claims = new();
+        internal byte Address { get; init; } = 255;
         internal byte ExistingFlags { get; init; }
         internal CancellationTokenSource? StopOnClaim { get; init; }
         private readonly Queue<byte[]> reports = new();
@@ -79,6 +123,7 @@ internal static class InputChecks
         {
             token.ThrowIfCancellationRequested();
             var reply = data.ToArray();
+            Require(reply[1] == Address, "Command sent to wrong keyboard");
             int function = reply[3] >> 4;
             if (function == 0) reply[4] = 8;
             if (function == 2) reply[6] = ExistingFlags;
@@ -90,11 +135,17 @@ internal static class InputChecks
                 if (claim) StopOnClaim?.Cancel();
                 if (claim && reply[5] == 200)
                 {
+                    var foreign = new byte[20];
+                    foreign[0] = 17;
+                    foreign[1] = 2;
+                    foreign[2] = 8;
+                    foreign[5] = 200;
+                    reports.Enqueue(foreign);
                     foreach (byte key in new byte[] { 199, 199, 0, 200, 0, 200 })
                     {
                         var report = new byte[20];
                         report[0] = 17;
-                        report[1] = 255;
+                        report[1] = Address;
                         report[2] = 8;
                         report[5] = key;
                         reports.Enqueue(report);

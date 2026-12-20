@@ -1025,8 +1025,8 @@
                                     <ui:ToggleSwitch DockPanel.Dock="Right" VerticalAlignment="Center"
                                                      IsChecked="{Binding LogitechKeysEnabled, Mode=TwoWay}" />
                                     <StackPanel Margin="0,0,16,0">
-                                        <TextBlock Text="Logitech Bluetooth brightness keys" FontWeight="Medium" FontSize="14" />
-                                        <TextBlock Text="Use a compatible keyboard to adjust master brightness. Leave off if Logi Options+ manages these keys."
+                                        <TextBlock Text="Logitech brightness keys" FontWeight="Medium" FontSize="14" />
+                                        <TextBlock Text="Adjust master brightness over Bluetooth, Unifying or Logi Bolt. Leave off if Logi Options+ manages these keys."
                                                    TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
                                 </DockPanel>

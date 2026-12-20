@@ -20,8 +20,13 @@ internal static class Program
         {
             if (args.Contains("--input-discovery"))
             {
-                var devices = LogitechDevices.Discover().ToArray();
-                Console.WriteLine($"Logitech HID++ Bluetooth interfaces: {devices.Length}");
+                var keyboards = LogitechDevices.Discover(default).GetAwaiter().GetResult();
+                foreach (var keyboard in keyboards)
+                {
+                    Console.WriteLine($"{keyboard.Kind} keyboard at address {keyboard.Address}");
+                    using var stream = LogitechDevices.Connect(keyboard.Path);
+                    LogitechKeys.Listen(stream, _ => { }, default, keyboard.Address, Console.WriteLine).GetAwaiter().GetResult();
+                }
                 using var night = new NightLightService(false);
                 var info = night.GetNightLightInfo();
                 Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
