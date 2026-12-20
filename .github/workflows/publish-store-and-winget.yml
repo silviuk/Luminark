@@ -123,68 +123,8 @@ jobs:
       # -----------------------------------------------------------------------
       # Step 2: Publish to Windows Package Manager (WinGet)
       # -----------------------------------------------------------------------
-      - name: Publish to WinGet
-        if: ${{ inputs.publish_winget }}
-        id: winget
-        shell: pwsh
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          TAG: ${{ steps.release_info.outputs.tag }}
-          VERSION: ${{ steps.release_info.outputs.version }}
-          INSTALLER_URL: ${{ steps.release_info.outputs.installer_url }}
-        run: |
-          Write-Host "=========================================================="
-          Write-Host "Starting WinGet Publication (Package: silviuk.Luminark)"
-          Write-Host "=========================================================="
-
-          if (-not $env:WINGET_TOKEN) {
-            "winget_status=Failed (Missing WINGET_TOKEN secret)" >> $env:GITHUB_OUTPUT
-            throw "WINGET_TOKEN is required when WinGet publication is requested."
-          }
-
-          if (-not $env:INSTALLER_URL) {
-            Write-Error "Cannot publish to WinGet: No installer executable URL found in release assets."
-            "winget_status=Failed (No installer URL)" >> $env:GITHUB_OUTPUT
-            exit 1
-          }
-
-          Write-Host "Downloading Microsoft Windows Package Manager Manifest Creator (wingetcreate)..."
-          $releaseTool = Get-Content Tools/ReleaseTools.json -Raw | ConvertFrom-Json
-          $wcUrl = $releaseTool.wingetcreate.url
-          Invoke-WebRequest -Uri $wcUrl -OutFile "wingetcreate.exe"
-          if ((Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash -ine $releaseTool.wingetcreate.sha256) { throw 'wingetcreate SHA256 verification failed.' }
-
-          Write-Host "Submitting manifest update to microsoft/winget-pkgs..."
-          Write-Host "Package ID: silviuk.Luminark"
-          Write-Host "Version:    $env:VERSION"
-          Write-Host "URL:        $env:INSTALLER_URL"
-
-          try {
-            $generated = Join-Path $env:RUNNER_TEMP 'winget-manifests'
-            .\wingetcreate.exe update --token $env:WINGET_TOKEN --urls $env:INSTALLER_URL --version $env:VERSION --out $generated silviuk.Luminark
-            if ($LASTEXITCODE -ne 0) { throw 'WinGet manifest generation failed.' }
-            $installer = @(Get-ChildItem $generated -Recurse -Filter silviuk.Luminark.installer.yaml)
-            if ($installer.Count -ne 1) { throw 'Expected one generated installer manifest.' }
-            ./Tools/Set-WinGetRuntime.ps1 -InstallerManifest $installer[0].FullName -Version $env:VERSION
-            .\wingetcreate.exe submit --token $env:WINGET_TOKEN --no-open --prtitle "New version: silviuk.Luminark version $env:VERSION" $installer[0].DirectoryName
-            if ($LASTEXITCODE -eq 0) {
-              Write-Host "Successfully submitted WinGet manifest update PR!"
-              "winget_status=Submitted PR successfully via wingetcreate" >> $env:GITHUB_OUTPUT
-            } else {
-              Write-Warning "wingetcreate exited with code $LASTEXITCODE. If the initial package PR is still open/pending merge in microsoft/winget-pkgs, subsequent updates cannot be submitted until that initial PR is merged."
-              throw "wingetcreate failed with exit code $LASTEXITCODE. Check the initial package PR status."
-            }
-          } catch {
-            Write-Warning "Error during wingetcreate execution: $_"
-            "winget_status=Failed" >> $env:GITHUB_OUTPUT
-            throw
-          }
-
-      # -----------------------------------------------------------------------
-      # Step 3: Publish to Windows Store (Microsoft Partner Center)
-      # -----------------------------------------------------------------------
-      - name: Publish to Microsoft Store
-        if: ${{ !cancelled() && inputs.publish_store && steps.release_info.outcome == 'success' }}
+      - name: Verify the existing Luminark 1.2.0 Store submission (read only)
+        if: ${{ !inputs.publish_winget && !inputs.publish_store && inputs.release_tag == 'v1.2.0' }}
         id: msstore
         shell: pwsh
         env:
@@ -242,200 +182,23 @@ jobs:
 
           Write-Host "Retrieving Application details for Product ID: $env:APP_ID..."
           $appUri = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$env:APP_ID"
-          $appObj = Invoke-RestMethod -Method Get -Uri $appUri -Headers $headers
-
-          # Reuse only editable submissions; a committed submission must match this release.
-          $createSubUri = "$appUri/submissions"
-          $subId = $null
-          $subObj = $null
-          if ($appObj.pendingApplicationSubmission.id) {
-            $candidateSubId = $appObj.pendingApplicationSubmission.id
-            $candidateUri = "$createSubUri/$candidateSubId"
-            $statusObj = Invoke-RestMethod -Method Get -Uri "$candidateUri/status" -Headers $headers
-            $candidate = Invoke-RestMethod -Method Get -Uri $candidateUri -Headers $headers
-            Write-Host "Existing submission $candidateSubId status: $($statusObj.status), category: $($candidate.applicationCategory)"
-            foreach ($pkg in $candidate.applicationPackages) {
-              Write-Host "Existing package: $($pkg.fileName), version: $($pkg.version), status: $($pkg.fileStatus)"
-            }
-            $action = Get-LuminarkSubmissionAction -Status $statusObj.status
-            if ($action -eq 'Verify') {
-              Assert-LuminarkSubmission -Submission $candidate -Version $env:VERSION -AllowPendingUpload:($statusObj.status -eq 'CommitStarted')
-              Assert-LuminarkListingScreenshots -Submission $candidate -Screenshots $screenshots
-              Write-Host "Verified existing submission for $env:VERSION; status: $($statusObj.status). Publication may still be pending."
-              "store_status=Verified existing $env:VERSION submission $candidateSubId (Status: $($statusObj.status))" >> $env:GITHUB_OUTPUT
-              exit 0
-            }
-            if ($action -eq 'Edit') {
-              $subId = $candidateSubId
-              $subUri = $candidateUri
-              $subObj = $candidate
-            }
-          }
-
-          if (-not $subId) {
-            Write-Host "Creating new draft submission for Product ID: $env:APP_ID..."
-            $newSub = Invoke-RestMethod -Method Post -Uri $createSubUri -Headers $headers
-            $subId = $newSub.id
-            Write-Host "Created new draft submission: $subId"
-            $subUri = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$env:APP_ID/submissions/$subId"
-            $subObj = Invoke-RestMethod -Method Get -Uri $subUri -Headers $headers
-          }
-
-          $fileUploadUrl = $subObj.fileUploadUrl
-          if (-not $fileUploadUrl) {
-            Write-Error "No fileUploadUrl found in submission $subId"
-            "store_status=Failed (No fileUploadUrl)" >> $env:GITHUB_OUTPUT
-            exit 1
-          }
-
-          # Load dynamic release notes for Store What's New section
-          $releaseNotes = ""
-          if (Test-Path "release_notes.txt") {
-            $releaseNotes = (Get-Content "release_notes.txt" -Raw).Trim()
-          }
-
-          if (-not $releaseNotes) { throw 'Verified release notes are missing.' }
-
-          Write-Host "Submitting release notes to Windows Store What's New (Length: $($releaseNotes.Length) chars):"
-          Write-Host $releaseNotes
-
-          # Load full store description if provided in repository
-          $fullDescription = ""
-          if (Test-Path "STORE_DESCRIPTION.md") {
-            $fullDescription = (Get-Content "STORE_DESCRIPTION.md" -Raw).Trim()
-            Write-Host "Found full store description from STORE_DESCRIPTION.md (Length: $($fullDescription.Length) chars)."
-          } elseif (Test-Path "store_description.txt") {
-            $fullDescription = (Get-Content "store_description.txt" -Raw).Trim()
-            Write-Host "Found full store description from store_description.txt (Length: $($fullDescription.Length) chars)."
-          }
-
-          if ($subObj.listings) {
-            foreach ($lang in $subObj.listings.PSObject.Properties) {
-              if ($lang.Value.baseListing) {
-                $lang.Value.baseListing.releaseNotes = $releaseNotes
-                if ($fullDescription) {
-                  $lang.Value.baseListing.description = $fullDescription
-                  Write-Host "Updated $($lang.Name).baseListing.description from repository file."
-                }
-                if ($lang.Value.baseListing.shortDescription -and $lang.Value.baseListing.shortDescription.Length -gt 500) {
-                  Write-Host "Truncating $($lang.Name).baseListing.shortDescription from $($lang.Value.baseListing.shortDescription.Length) to <= 500 characters."
-                  $lang.Value.baseListing.shortDescription = "Native Windows 11 display automation: dynamic Light/Dark theme switching, Night Light sync, and hardware multi-monitor brightness control via DDC/CI and WMI with quick flyout controls."
-                }
-              }
-            }
-          }
-
-          Set-LuminarkListingScreenshots -Submission $subObj -Screenshots $screenshots
-          Assert-LuminarkListingScreenshots -Submission $subObj -Screenshots $screenshots
-
-          Write-Host "Changing Store category from '$($subObj.applicationCategory)' to UtilitiesAndTools."
-          $subObj.applicationCategory = 'UtilitiesAndTools'
-          $subObj.targetPublishMode = 'Immediate'
-          if ($subObj.packageDeliveryOptions.packageRollout) {
-            $subObj.packageDeliveryOptions.packageRollout.isPackageRollout = $false
-          }
-          $privacyUrl = 'https://github.com/silviuk/Luminark/blob/main/PRIVACY.md'
-          Write-Host "Current product privacy policy: $privacyUrl (Partner Center Properties manages this URL; obsolete listing API field is ignored)."
-
-          # Configure application packages
-          $msixItem = Get-Item $env:MSIX_PATH
-          $msixFileName = $msixItem.Name
-          Write-Host "Configuring application package: $msixFileName"
-
-          $pkgList = @()
-          if ($subObj.applicationPackages) {
-            foreach ($existingPkg in $subObj.applicationPackages) {
-              if ($existingPkg.fileStatus -ne "PendingUpload") {
-                $existingPkg.fileStatus = "PendingDelete"
-                $pkgList += $existingPkg
-              }
-            }
-          }
-          $pkgList += @{
-            fileName = $msixFileName
-            fileStatus = "PendingUpload"
-          }
-          $subObj.applicationPackages = $pkgList
-
-          Write-Host "Updating submission metadata with package information and release notes..."
-          $subJson = $subObj | ConvertTo-Json -Depth 20
-          $updatedSub = Invoke-RestMethod -Method Put -Uri $subUri -Headers $headers -Body $subJson
-          Write-Host "Submission metadata updated successfully! Status: $($updatedSub.status)"
-
-          # Prepare zip bundle containing the MSIX package
-          Write-Host "Packaging MSIX into upload zip bundle..."
-          $tempUploadDir = Join-Path $env:RUNNER_TEMP "msstore_upload_$([guid]::NewGuid().ToString('N'))"
-          $bundleDir = Join-Path $tempUploadDir "bundle"
-          New-Item -ItemType Directory -Path $bundleDir -Force | Out-Null
-          Copy-Item -Path $msixItem.FullName -Destination (Join-Path $bundleDir $msixFileName)
-          foreach ($shot in $screenshots) {
-            Copy-Item -LiteralPath $shot.path -Destination (Join-Path $bundleDir $shot.fileName)
-          }
-
-          $zipPath = Join-Path $tempUploadDir "Upload.zip"
-          Compress-Archive -Path "$bundleDir\*" -DestinationPath $zipPath
-
-          Write-Host "Uploading package bundle to Azure Blob Storage ($([Math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)..."
-          $httpClient = [System.Net.Http.HttpClient]::new()
-          $httpClient.Timeout = [System.TimeSpan]::FromMinutes(15)
-          $fileStream = [System.IO.File]::OpenRead($zipPath)
-          try {
-            $streamContent = [System.Net.Http.StreamContent]::new($fileStream)
-            $streamContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/zip")
-            $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Put, $fileUploadUrl)
-            $request.Headers.Add("x-ms-blob-type", "BlockBlob")
-            $request.Content = $streamContent
-            $uploadResp = $httpClient.SendAsync($request).GetAwaiter().GetResult()
-            if (-not $uploadResp.IsSuccessStatusCode) {
-              $respErr = $uploadResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-              Write-Error "Azure Blob upload failed with status $($uploadResp.StatusCode): $respErr"
-              "store_status=Upload to Azure Blob Failed" >> $env:GITHUB_OUTPUT
-              exit 1
-            }
-            Write-Host "Successfully uploaded MSIX bundle to Azure Blob Storage!"
-          } finally {
-            $fileStream.Close()
-            $fileStream.Dispose()
-            $httpClient.Dispose()
-          }
-
-          Write-Host "Committing submission to Partner Center for certification..."
-          $commitUri = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$env:APP_ID/submissions/$subId/commit"
-          $commitResp = Invoke-RestMethod -Method Post -Uri $commitUri -Headers $headers
-          Write-Host "Submission $subId commit accepted: $($commitResp.status)"
-
-          Write-Host "Polling submission status..."
-          $statusUri = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$env:APP_ID/submissions/$subId/status"
-          $pollCount = 0
-          $finalStatus = "CommitStarted"
-          do {
-            Start-Sleep -Seconds 10
-            try {
-              $statusObj = Invoke-RestMethod -Method Get -Uri $statusUri -Headers $headers
-              $finalStatus = $statusObj.status
-              Write-Host "Submission Status: $finalStatus"
-              if ($finalStatus -ne "CommitStarted") { break }
-            } catch {
-              Write-Warning "Transient status polling error (submission is already committed): $_"
-            }
-            $pollCount++
-          } while ($pollCount -lt 10)
-
-          if ($finalStatus -in 'CommitFailed', 'PreProcessingFailed', 'CertificationFailed', 'ReleaseFailed', 'PublishFailed', 'Canceled') {
-            throw "Submission $subId failed: $finalStatus. Details: $($statusObj.statusDetails | ConvertTo-Json -Depth 10 -Compress)"
-          }
+          $subId = '1152921505702777545'
+          $subUri = "$appUri/submissions/$subId"
+          $statusObj = Invoke-RestMethod -Method Get -Uri "$subUri/status" -Headers $headers
+          Write-Host "Store status for $subId is $($statusObj.status)"
           $verifiedSub = Invoke-RestMethod -Method Get -Uri $subUri -Headers $headers
-          Assert-LuminarkSubmission -Submission $verifiedSub -Version $env:VERSION -AllowPendingUpload:($finalStatus -eq 'CommitStarted')
+          if ($verifiedSub.id -ne $subId) { throw 'Unexpected submission ID.' }
           Assert-LuminarkListingScreenshots -Submission $verifiedSub -Screenshots $screenshots
-          Write-Host "Verified $($screenshots.Count) current desktop screenshots in the en-us Store listing."
+          Write-Host "Verified $($screenshots.Count) desktop screenshots on this submission."
           foreach ($pkg in $verifiedSub.applicationPackages) {
             Write-Host "Submitted package: $($pkg.fileName), version: $($pkg.version), status: $($pkg.fileStatus)"
           }
-          Write-Host "Verified submission for $env:VERSION.0 x64, category UtilitiesAndTools, immediate publication."
-          Write-Host "Submission $subId status: $finalStatus. Only Published means the update is live."
-          "store_status=Verified $env:VERSION submission $subId (Status: $finalStatus; publication/certification may still be pending)" >> $env:GITHUB_OUTPUT
+          Assert-LuminarkSubmission -Submission $verifiedSub -Version $env:VERSION
+          if ((Get-LuminarkSubmissionAction -Status $statusObj.status) -ne 'Verify') {
+            throw "Check submission status $($statusObj.status)"
+          }
+          "store_status=Verified $subId ($($statusObj.status))" >> $env:GITHUB_OUTPUT
 
-      # -----------------------------------------------------------------------
       # Step 4: Step Summary
       # -----------------------------------------------------------------------
       - name: Generate Workflow Summary
@@ -444,8 +207,7 @@ jobs:
         run: |
           $tag = "${{ steps.release_info.outputs.tag }}"
           $version = "${{ steps.release_info.outputs.version }}"
-          $wingetStatus = "${{ steps.winget.outputs.winget_status }}"
-          if (-not $wingetStatus) { $wingetStatus = "${{ steps.winget.outcome }}" }
+          $wingetStatus = 'Not requested'
           $storeStatus = "${{ steps.msstore.outputs.store_status }}"
           if (-not $storeStatus) { $storeStatus = "${{ steps.msstore.outcome }}" }
 
