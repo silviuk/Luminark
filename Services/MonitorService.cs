@@ -43,6 +43,7 @@ namespace Lumina.Services
         private readonly object _workersGate = new();
         private readonly Dictionary<string, LatestMonitorWorker> _workers = new();
         private readonly Dictionary<string, IntPtr> _physicalHandles = new();
+        private readonly Dictionary<string, (uint Min, uint Current, uint Max)> _lastBrightness = new();
         private readonly HashSet<string> _verifiedDisplays = new();
         private sealed class BrightnessRequest(long version, uint value)
         {
@@ -209,8 +210,20 @@ namespace Lumina.Services
 
                                         string stableId = FormatStableId(pnpId, desc, monitorIndex);
 
+                                        // A display can still be present while its DDC bus is busy.
+                                        // Reuse only the readings, never a previous native handle.
+                                        if (!hasBrightness && !string.IsNullOrEmpty(pnpId) &&
+                                            _lastBrightness.TryGetValue(pnpId, out var previous))
+                                        {
+                                            (min, cur, max) = previous;
+                                            hasBrightness = true;
+                                            App.Log($"[MonitorService] Preserving connected display {stableId} after a missed brightness read");
+                                        }
+
                                         if (hasBrightness)
                                         {
+                                            if (!string.IsNullOrEmpty(pnpId))
+                                                _lastBrightness[pnpId] = (min, cur, max);
                                             uint volPvct = 0, curVol = 50, maxVol = 100;
                                             bool hasAudio = false;
                                             try
@@ -427,6 +440,10 @@ namespace Lumina.Services
                     App.Log($"WMI Brightness enumeration failed: {ex.Message}");
                 }
 
+                var connected = results.Where(m => m.Type == MonitorType.DdcCi).Select(m => m.PnpDeviceId).ToHashSet();
+                foreach (var id in _lastBrightness.Keys.Where(id => !connected.Contains(id)).ToArray())
+                    _lastBrightness.Remove(id);
+
                 var activeHandles = results.Select(m => m.PhysicalHandle).ToHashSet();
                 foreach (var group in _monitorGroups.ToArray())
                 {
@@ -451,7 +468,7 @@ namespace Lumina.Services
                         _workers.Remove(id);
                     }
                 }
-                App.Log($"EnumerateMonitors completed. Found {results.Count} monitors.");
+                App.Log($"EnumerateMonitors completed. Found {results.Count} monitors, {results.Count(m => m.Type == MonitorType.DdcCi)} external.");
                 return results;
             }
         }
@@ -554,6 +571,8 @@ namespace Lumina.Services
                         }
                     }
                 }
+                if (success && !string.IsNullOrEmpty(monitor.PnpDeviceId))
+                    _lastBrightness[monitor.PnpDeviceId] = (monitor.MinBrightness, brightness, monitor.MaxBrightness);
             }
         }
 

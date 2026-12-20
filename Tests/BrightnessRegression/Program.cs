@@ -38,6 +38,13 @@ internal static class Program
                 Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
                 return;
             }
+            if (args.Contains("--read-displays"))
+            {
+                using var service = new MonitorService();
+                foreach (var m in service.EnumerateMonitors())
+                    Console.WriteLine($"{m.Type}: {m.CurrentBrightness}% ({m.MinBrightness}..{m.MaxBrightness})");
+                return;
+            }
             if (args.Contains("--keyboard-startup"))
             {
                 CheckKeyboardStartup();
@@ -95,9 +102,17 @@ internal static class Program
         vm.ApplyDetectedMonitors(initial);
         var external = vm.Monitors.First(m => m.Type == MonitorType.DdcCi && m.IsActive);
         uint original = HardwareChecks.ReadBrightness(external);
-        external.MaxBrightness = 0; // Simulate unusable startup limits.
+        var initialHandle = external.PhysicalHandle;
         vm.PrepareBrightnessKeysAsync().GetAwaiter().GetResult();
-        Assert(external.MaxBrightness > 0 && external.IsActive, "Automatic display refresh failed");
+        Assert(external.IsActive && external.PhysicalHandle == initialHandle, "Startup discarded a detected display");
+        Console.WriteLine("PASS: startup retained the detected external monitor");
+        if (Environment.GetCommandLineArgs().Contains("--repeat-scan"))
+        {
+            vm.RefreshMonitors(forceRecreate: true);
+            external = vm.Monitors.Single(m => m.Id == external.Id && m.IsActive);
+            Assert(external.MaxBrightness > 0, "Lost external brightness limits on second scan");
+            Console.WriteLine("PASS: external monitor survived second scan");
+        }
         // Exercise the real key step on just this monitor, leaving other displays alone.
         foreach (var other in vm.Monitors.Where(m => m != external)) other.IsActive = false;
         Set(vm, "_masterBrightness", original);
@@ -108,7 +123,7 @@ internal static class Program
             service.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
             Assert(vm.MasterBrightness == target && HardwareChecks.ReadBrightness(external) == target,
                 "Indicator and external display disagree after startup");
-            Console.WriteLine($"PASS: automatic re-detection and keyboard step {original}% to {target}%");
+            Console.WriteLine($"PASS: first keyboard step {original}% to {target}%");
         }
         finally
         {

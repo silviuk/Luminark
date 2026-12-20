@@ -573,6 +573,8 @@ namespace Lumina.ViewModels
         internal async Task PrepareBrightnessKeysAsync()
         {
             if (!LogitechKeysEnabled || _refreshingForKeys || Volatile.Read(ref _disposed) != 0) return;
+            if (_settings.KnownExternalMonitorIds.Count == 0 ||
+                Monitors.Any(m => m.Type == MonitorType.DdcCi && m.IsActive)) return;
             if (_isWorkstationLocked || _consoleDisplayState == 0)
             {
                 _displayChangedWhileLocked = true;
@@ -582,8 +584,15 @@ namespace Lumina.ViewModels
             _refreshingForKeys = true;
             try
             {
-                App.Log("[Brightness] Re-detecting displays for keyboard control");
-                await RefreshMonitorsAsync(forceRecreate: true);
+                foreach (int delay in new[] { 1500, 3000 })
+                {
+                    await Task.Delay(delay);
+                    if (Volatile.Read(ref _disposed) != 0 || !LogitechKeysEnabled ||
+                        _isWorkstationLocked || _consoleDisplayState == 0) return;
+                    if (Monitors.Any(m => m.Type == MonitorType.DdcCi && m.IsActive)) break;
+                    App.Log("[Brightness] Retrying missing external display");
+                    await RefreshMonitorsAsync(forceRecreate: true);
+                }
                 if (Volatile.Read(ref _disposed) != 0 || !LogitechKeysEnabled) return;
                 if (_pendingKeyTarget is uint target)
                 {
@@ -1670,7 +1679,7 @@ namespace Lumina.ViewModels
             uint newBrightness = (uint)Math.Clamp(target, 0, 100);
             MasterBrightness = newBrightness;
             if (_refreshingForKeys) _pendingKeyTarget = newBrightness;
-            App.LogDebug($"[MainViewModel] Hotkey adjusted MasterBrightness: {newBrightness}% (step={(increase ? "+" : "-")}{step})");
+            App.Log($"[Brightness] Key target {newBrightness}%, external displays {Monitors.Count(m => m.IsActive && m.Type == MonitorType.DdcCi)}");
             BrightnessStepped?.Invoke(newBrightness);
         }
 
