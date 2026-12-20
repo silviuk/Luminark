@@ -1368,6 +1368,7 @@ namespace Lumina.ViewModels
         public IReadOnlyList<LockDelayOption> LockDelayOptions { get; } = new List<LockDelayOption>
         {
             new("Instant (No delay)", 0),
+            new("1 second", 1),
             new("3 seconds", 3),
             new("5 seconds", 5),
             new("10 seconds", 10)

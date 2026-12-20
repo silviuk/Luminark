@@ -16,6 +16,7 @@ namespace Lumina.Services
         private readonly string _settingsFilePath;
         private readonly object _gate = new();
         private readonly bool _integrateStartup;
+        private readonly Action<bool>? _setStartup;
         private AppSettings? _current;
         private bool? _startupState;
         internal string? LastSaveError { get; private set; }
@@ -42,10 +43,11 @@ namespace Lumina.Services
             "Luminark", "settings.json"), true)
         { }
 
-        internal SettingsService(string path, bool integrateStartup = false)
+        internal SettingsService(string path, bool integrateStartup = false, Action<bool>? setStartup = null)
         {
             _settingsFilePath = Path.GetFullPath(path);
             _integrateStartup = integrateStartup;
+            _setStartup = integrateStartup ? SetStartup : setStartup;
         }
 
         public AppSettings Load()
@@ -53,9 +55,15 @@ namespace Lumina.Services
             lock (_gate)
             {
                 if (_current != null) return _current;
+                bool firstRun = !File.Exists(_settingsFilePath) && !File.Exists(_settingsFilePath + ".bak");
                 _current = LoadCore();
                 _current.Normalize();
-                _startupState = _current.StartWithWindows;
+                // MSIX registers its own startup task. A portable install must register
+                // once, before the user has ever touched the logon toggle.
+                if (firstRun && _setStartup != null && (!_integrateStartup || !IsPackaged()))
+                    Save(_current);
+                else
+                    _startupState = _current.StartWithWindows;
                 return _current;
             }
         }
@@ -143,9 +151,9 @@ namespace Lumina.Services
                     else
                         File.Move(temporary, _settingsFilePath);
                     _current = settings;
-                    if (_integrateStartup && _startupState != settings.StartWithWindows)
+                    if (_setStartup != null && _startupState != settings.StartWithWindows)
                     {
-                        SetStartup(settings.StartWithWindows);
+                        _setStartup(settings.StartWithWindows);
                         _startupState = settings.StartWithWindows;
                     }
                     return true;

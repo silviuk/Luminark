@@ -84,6 +84,16 @@ internal static class Program
             handles[monitor.Id] = IntPtr.Zero;
             Assert((bool)resolve.Invoke(service, [monitor])!, "DXVA2 handle zero must be accepted");
         }
+        var countdown = (MainViewModel)RuntimeHelpers.GetUninitializedObject(typeof(MainViewModel));
+        Set(countdown, "_settings", new AppSettings { LockScreenDelaySeconds = 1 });
+        try
+        {
+            countdown.StartLockAndTurnOff();
+            Assert(countdown.IsLockingCountdown && countdown.LockCountdownRemaining == 1,
+                "One-second countdown did not start");
+        }
+        finally { countdown.CancelLockCountdown(); }
+        Assert(!countdown.IsLockingCountdown, "Countdown did not cancel");
         CheckHardwareBurst(linked: true);
         CheckHardwareBurst(linked: false);
         CheckHardwareBurst(linked: true, enabled: false);
