@@ -452,25 +452,28 @@ namespace Lumina.ViewModels
             get => _masterBrightness;
             set
             {
-                if (_masterBrightness != value)
-                {
-                    _masterBrightness = Math.Clamp(value, 0, 100);
-                    OnPropertyChanged();
-                    OnPropertyChanged(nameof(MasterBrightnessText));
+                if (_masterBrightness == value) return;
+                _pendingKeyTarget = null;
+                ApplyMasterBrightness(value);
+            }
+        }
 
-                    if (!_isUpdatingIndividualBrightness)
-                    {
-                        _isUpdatingMasterBrightness = true;
-                        foreach (var mon in Monitors)
-                        {
-                            if (!mon.IsActive) continue;
-                            mon.CurrentBrightness = _masterBrightness;
-                            _monitorService.SetBrightness(mon, _masterBrightness);
-                        }
-                        _isUpdatingMasterBrightness = false;
-                    }
+        private void ApplyMasterBrightness(uint value)
+        {
+            _masterBrightness = Math.Clamp(value, 0, 100);
+            OnPropertyChanged(nameof(MasterBrightness));
+            OnPropertyChanged(nameof(MasterBrightnessText));
+            if (_isUpdatingIndividualBrightness) return;
+
+            _isUpdatingMasterBrightness = true;
+            try
+            {
+                foreach (var mon in Monitors)
+                {
+                    if (mon.IsActive) _monitorService.SetBrightness(mon, _masterBrightness);
                 }
             }
+            finally { _isUpdatingMasterBrightness = false; }
         }
 
         public string MasterBrightnessText => $"{MasterBrightness}%";
@@ -564,6 +567,43 @@ namespace Lumina.ViewModels
             ApplyDetectedMonitors(detected, forceRecreate);
         }
 
+        private bool _refreshingForKeys;
+        private uint? _pendingKeyTarget;
+
+        internal async Task PrepareBrightnessKeysAsync()
+        {
+            if (!LogitechKeysEnabled || _refreshingForKeys || Volatile.Read(ref _disposed) != 0) return;
+            if (_isWorkstationLocked || _consoleDisplayState == 0)
+            {
+                _displayChangedWhileLocked = true;
+                return;
+            }
+
+            _refreshingForKeys = true;
+            try
+            {
+                App.Log("[Brightness] Re-detecting displays for keyboard control");
+                await RefreshMonitorsAsync(forceRecreate: true);
+                if (Volatile.Read(ref _disposed) != 0 || !LogitechKeysEnabled) return;
+                if (_pendingKeyTarget is uint target)
+                {
+                    // The initial display list may have omitted a screen. Reapply
+                    // the latest key target even when the displayed value matches.
+                    ApplyMasterBrightness(target);
+                }
+                App.Log($"[Brightness] Keyboard display refresh complete: {Monitors.Count(m => m.IsActive)} active");
+            }
+            catch (Exception ex)
+            {
+                App.Log($"[Brightness] Keyboard display refresh failed: {ex.Message}");
+            }
+            finally
+            {
+                _pendingKeyTarget = null;
+                _refreshingForKeys = false;
+            }
+        }
+
         public async System.Threading.Tasks.Task RefreshMonitorsAsync(bool forceRecreate = false)
         {
             var detected = await System.Threading.Tasks.Task.Run(() => _monitorService.EnumerateMonitors());
@@ -604,6 +644,8 @@ namespace Lumina.ViewModels
                     existing.HMonitor = fresh.HMonitor;
                     existing.PnpDeviceId = fresh.PnpDeviceId;
                     existing.PhysicalHandle = fresh.PhysicalHandle;
+                    existing.MinBrightness = fresh.MinBrightness;
+                    existing.MaxBrightness = fresh.MaxBrightness;
                     existing.SupportsAudioVolume = fresh.SupportsAudioVolume;
                     existing.SupportsAudioMute = fresh.SupportsAudioMute;
                     existing.SupportsInputSelect = fresh.SupportsInputSelect;
@@ -656,6 +698,8 @@ namespace Lumina.ViewModels
                 mon.HMonitor = fresh.HMonitor;
                 mon.PnpDeviceId = fresh.PnpDeviceId;
                 mon.PhysicalHandle = fresh.PhysicalHandle;
+                mon.MinBrightness = fresh.MinBrightness;
+                mon.MaxBrightness = fresh.MaxBrightness;
                 mon.SupportsAudioVolume = fresh.SupportsAudioVolume;
                 mon.SupportsAudioMute = fresh.SupportsAudioMute;
                 mon.SupportsInputSelect = fresh.SupportsInputSelect;
@@ -768,6 +812,7 @@ namespace Lumina.ViewModels
                 else if (e.PropertyName == nameof(MonitorInfo.CurrentBrightness) &&
                          !_isUpdatingMasterBrightness && !_isUpdatingIndividualBrightness)
                 {
+                    _pendingKeyTarget = null;
                     _isUpdatingIndividualBrightness = true;
                     _monitorService.SetBrightness(mon, mon.CurrentBrightness);
                     var active = Monitors.Where(m => m.IsActive).ToList();
@@ -1574,6 +1619,7 @@ namespace Lumina.ViewModels
                 if (value == _settings.LogitechKeysEnabled) return;
                 _settings.LogitechKeysEnabled = value;
                 _keyboard.Enable(value);
+                if (value) _ = PrepareBrightnessKeysAsync();
                 OnPropertyChanged();
                 SaveSettings();
             }
@@ -1623,6 +1669,7 @@ namespace Lumina.ViewModels
             long target = increase ? (long)_masterBrightness + step : (long)_masterBrightness - step;
             uint newBrightness = (uint)Math.Clamp(target, 0, 100);
             MasterBrightness = newBrightness;
+            if (_refreshingForKeys) _pendingKeyTarget = newBrightness;
             App.LogDebug($"[MainViewModel] Hotkey adjusted MasterBrightness: {newBrightness}% (step={(increase ? "+" : "-")}{step})");
             BrightnessStepped?.Invoke(newBrightness);
         }

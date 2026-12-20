@@ -58,7 +58,7 @@ internal static class HardwareChecks
         }
     }
 
-    private static uint ReadBrightness(MonitorInfo monitor)
+    internal static uint ReadBrightness(MonitorInfo monitor)
     {
         int error = 0;
         for (int attempt = 0; attempt < 20; attempt++)

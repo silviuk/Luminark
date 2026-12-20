@@ -38,6 +38,11 @@ internal static class Program
                 Console.WriteLine($"Live state known: {info.HasLiveState}, active: {info.IsActive}, custom: {info.CustomHours}, start: {info.ScheduleStart}, end: {info.ScheduleEnd}, sunset: {info.Sunset}, sunrise: {info.Sunrise}");
                 return;
             }
+            if (args.Contains("--keyboard-startup"))
+            {
+                CheckKeyboardStartup();
+                return;
+            }
             if (args.Contains("--hardware-smoke") || args.Contains("--first-step"))
             {
                 uint? restore = null;
@@ -71,6 +76,47 @@ internal static class Program
         ThemeChecks.Run();
         InputChecks.Run();
         Console.WriteLine("PASS: rapid hardware events, linked/independent/disabled sync, user edits, debounce cancellation");
+    }
+
+    private static void CheckKeyboardStartup()
+    {
+        if (NativeMethods.IsWorkstationLocked()) throw new InvalidOperationException("Workstation locked");
+        using var service = new MonitorService();
+        var initial = service.EnumerateMonitors();
+        var vm = (MainViewModel)RuntimeHelpers.GetUninitializedObject(typeof(MainViewModel));
+        Set(vm, "_monitorService", service);
+        Set(vm, "_consoleDisplayState", (byte)1);
+        Set(vm, "_settings", new AppSettings
+        {
+            LogitechKeysEnabled = true, BrightnessStep = 1,
+            KnownExternalMonitorIds = initial.Select(m => m.Id).ToList()
+        });
+        Set(vm, "<Monitors>k__BackingField", new ObservableCollection<MonitorInfo>());
+        vm.ApplyDetectedMonitors(initial);
+        var external = vm.Monitors.First(m => m.Type == MonitorType.DdcCi && m.IsActive);
+        uint original = HardwareChecks.ReadBrightness(external);
+        external.MaxBrightness = 0; // Simulate unusable startup limits.
+        vm.PrepareBrightnessKeysAsync().GetAwaiter().GetResult();
+        Assert(external.MaxBrightness > 0 && external.IsActive, "Automatic display refresh failed");
+        // Exercise the real key step on just this monitor, leaving other displays alone.
+        foreach (var other in vm.Monitors.Where(m => m != external)) other.IsActive = false;
+        Set(vm, "_masterBrightness", original);
+        uint target = original < external.MaxBrightness ? original + 1 : original - 1;
+        try
+        {
+            vm.StepMasterBrightness(target > original);
+            service.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+            Assert(vm.MasterBrightness == target && HardwareChecks.ReadBrightness(external) == target,
+                "Indicator and external display disagree after startup");
+            Console.WriteLine($"PASS: automatic re-detection and keyboard step {original}% to {target}%");
+        }
+        finally
+        {
+            service.SetBrightness(external, original);
+            service.WhenIdleAsync().WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+            Assert(HardwareChecks.ReadBrightness(external) == original, "Brightness restore failed");
+            Console.WriteLine($"PASS: restored {original}%");
+        }
     }
 
     private static void CheckHardwareBurst(bool linked, bool enabled = true)
